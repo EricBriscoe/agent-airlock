@@ -1,0 +1,357 @@
+import json
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from airlock import ledger, pipeline, policy, repo, sandbox
+
+FIX = "echo hello > greeting.txt"
+DOCKER = shutil.which("docker") is not None and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+class Local(sandbox.Docker):
+    """Runs commands on the host with no isolation: for testing the steps around the sandbox, never for an agent."""
+
+    def __init__(self):
+        self.commands, self.settings = [], []
+
+    def image_id(self, image):
+        return "sha256:local"
+
+    def run(self, image, command, workdir, *, env={}, network="none", timeout=600.0):
+        self.commands.append(command)
+        self.settings.append((dict(env), network))
+        started = time.monotonic()
+        done = subprocess.run(command, shell=True, cwd=workdir, capture_output=True, text=True)
+        return sandbox.Run(done.returncode, done.stdout + done.stderr, time.monotonic() - started)
+
+
+@pytest.fixture(params=[Local, pytest.param(sandbox.Docker, marks=pytest.mark.docker)])
+def box(request):
+    if request.param is sandbox.Docker and not DOCKER:
+        pytest.skip("Docker is not running")
+    return request.param()
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A repository whose one test fails until greeting.txt says hello."""
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "airlock.toml").write_text('image = "alpine:3"\ntest = "sh test.sh"\nprotected = ["test.sh"]\n')
+    (root / "greeting.txt").write_text("helo\n")
+    (root / "test.sh").write_text('test "$(cat greeting.txt)" = hello\n')
+    repo.git(root, "init", "-q", "-b", "main")
+    commit(root)
+    return root
+
+
+def commit(root):
+    repo.git(root, "add", "-A")
+    repo.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "Change")
+
+
+@pytest.fixture
+def key(tmp_path):
+    path = tmp_path / "runner"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True)
+    return path
+
+
+def run(project, agent, key, box, **options):
+    return pipeline.run(project, "Fix the greeting.", agent, key=key, state=project.parent / "state", box=box, **options)
+
+
+# --- The pipeline ------------------------------------------------------------
+
+def test_a_change_that_passes_is_committed_under_its_own_ref(project, key, box):
+    record = run(project, FIX, key, box)
+    assert (record["verdict"], record["stage"]) == ("accepted", "accepted")
+    assert record["changed"] == ["greeting.txt"] and record["changed_lines"] == 2
+    assert repo.git(project, "show", f"refs/airlock/{record['task']}:greeting.txt") == "hello\n"
+    assert repo.git(project, "rev-parse", f"{record['commit']}^").strip() == record["base"]
+    # Nothing the developer has checked out moves: accepting a change is not merging it.
+    assert (project / "greeting.txt").read_text() == "helo\n"
+    assert repo.git(project, "rev-parse", "HEAD").strip() == record["base"]
+
+
+@pytest.mark.parametrize("agent, stage, reason", [
+    ("exit 3", "agent", "the agent exited with 3"),
+    ("true", "agent", "the agent changed nothing"),
+    ("echo true > test.sh", "policy", "test.sh is protected"),
+    ("echo 'test = \"true\"' >> airlock.toml", "policy", "airlock.toml is protected"),
+    ("echo howdy > greeting.txt", "tests", "the tests exited with 1"),
+])
+def test_a_change_is_rejected_at_the_first_gate_it_fails(project, key, box, agent, stage, reason):
+    record = run(project, agent, key, box)
+    assert (record["verdict"], record["stage"], record["reason"]) == ("rejected", stage, reason)
+    assert "commit" not in record and repo.git(project, "for-each-ref", "refs/airlock") == ""
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(not DOCKER, reason="Docker is not running")
+def test_the_agent_is_told_the_task_and_given_only_the_secrets_named(project, key, monkeypatch):
+    monkeypatch.setenv("MODEL_KEY", "hello")
+    monkeypatch.setenv("OTHER_KEY", "unwanted")
+    record = run(project, 'echo "$MODEL_KEY$OTHER_KEY" > greeting.txt; echo "$AIRLOCK_TASK" > task.txt', key,
+                 sandbox.Docker(), secrets=["MODEL_KEY"])
+    assert record["verdict"] == "accepted"   # the test passes only if OTHER_KEY was empty inside the container
+    assert repo.git(project, "show", f"{record['commit']}:task.txt") == "Fix the greeting.\n"
+    assert record["agent"]["secrets"] == ["MODEL_KEY"] and "hello" not in json.dumps(record)
+
+
+def test_the_tests_get_no_secrets_and_no_network_whatever_the_agent_had(project, key, monkeypatch):
+    monkeypatch.setenv("MODEL_KEY", "hello")
+    box = Local()
+    run(project, FIX, key, box, secrets=["MODEL_KEY"], network="agents")
+    assert box.settings == [({"AIRLOCK_TASK": "Fix the greeting.", "MODEL_KEY": "hello"}, "agents"), ({}, "none")]
+
+
+def test_a_missing_secret_stops_the_run_before_anything_starts(project, key):
+    box = Local()
+    with pytest.raises(ValueError, match="NO_SUCH_KEY is not set"):
+        run(project, FIX, key, box, secrets=["NO_SUCH_KEY"])
+    assert box.commands == []
+
+
+def test_tests_run_on_a_clean_copy_of_what_will_be_committed(project, key, box):
+    # The agent leaves a file the tests want but git ignores: it passes in the agent's copy and nowhere else.
+    (project / ".gitignore").write_text("built.txt\n")
+    (project / "airlock.toml").write_text('image = "alpine:3"\ntest = "test -f built.txt"\n')
+    commit(project)
+    record = run(project, "touch built.txt; echo done > note.txt", key, box)
+    assert record["changed"] == ["note.txt"] and (record["stage"], record["reason"]) == ("tests", "the tests exited with 1")
+
+
+def test_the_same_tree_is_not_tested_twice(project, key):
+    box = Local()
+    first, second = run(project, FIX, key, box), run(project, FIX, key, box)
+    assert (first["tests"]["cached"], second["tests"]["cached"]) == (False, True)
+    assert second["verdict"] == "accepted" and second["tree"] == first["tree"]
+    assert box.commands == [FIX, "sh test.sh", FIX]
+
+
+def test_a_failing_result_is_cached_too(project, key):
+    box = Local()
+    run(project, "echo howdy > greeting.txt", key, box)
+    assert run(project, "echo howdy > greeting.txt", key, box)["reason"] == "the tests exited with 1"
+    assert box.commands.count("sh test.sh") == 1
+
+
+def test_a_reviewer_can_block_a_passing_change_but_never_rescue_a_failing_one(project, key):
+    block = lambda brief, diff: [{"severity": "blocking", "path": "greeting.txt", "summary": "wrong word"}]
+    note = lambda brief, diff: [{"severity": "note", "path": "greeting.txt", "summary": "fine"}]
+    blocked = run(project, FIX, key, Local(), reviewer=block)
+    assert (blocked["stage"], blocked["reason"]) == ("review", "greeting.txt: wrong word")
+    assert run(project, FIX, key, Local(), reviewer=note)["verdict"] == "accepted"
+    seen = []
+    failing = run(project, "echo howdy > greeting.txt", key, Local(), reviewer=lambda brief, diff: seen.append(diff) or [])
+    assert failing["stage"] == "tests" and seen == []
+
+
+def test_the_reviewer_sees_the_task_and_the_diff(project, key):
+    seen = []
+    run(project, FIX, key, Local(), reviewer=lambda brief, diff: seen.append((brief, diff)) or [])
+    assert seen[0][0] == "Fix the greeting." and "-helo\n+hello\n" in seen[0][1]
+
+
+def test_rules_come_from_the_base_commit_not_the_working_tree(project, key):
+    (project / "airlock.toml").write_text('image = "alpine:3"\ntest = "true"\n')   # an uncommitted loosening
+    assert run(project, "echo howdy > greeting.txt", key, Local())["stage"] == "tests"
+
+
+# --- Policy ------------------------------------------------------------------
+
+def test_policy_protects_paths_and_limits_size():
+    config = policy.load('image = "alpine:3"\ntest = "true"\nprotected = [".github/*", "*.lock"]\nmax_changed_lines = 10\n')
+    assert policy.violations(config, ["src/a.py"], 10) == []
+    assert policy.violations(config, [".github/workflows/ci.yml", "uv.lock", "src/a.py"], 11) == [
+        ".github/workflows/ci.yml is protected", "uv.lock is protected", "11 changed lines is over the limit of 10"]
+
+
+def test_policy_needs_an_image_and_a_test_command():
+    with pytest.raises(ValueError, match="airlock.toml needs"):
+        policy.load('image = "alpine:3"\n')
+    with pytest.raises(ValueError, match="no airlock.toml"):
+        policy.load(None)
+
+
+# --- The ledger --------------------------------------------------------------
+
+def test_ledger_verifies_and_names_the_first_line_that_was_changed(tmp_path, key):
+    path = tmp_path / "ledger.jsonl"
+    for n in range(3):
+        ledger.append(path, {"task": str(n)}, key)
+    public = key.with_suffix(".pub")
+    assert [record["task"] for record in ledger.verify(path, public)] == ["0", "1", "2"]
+    lines = path.read_text().splitlines()
+
+    def broken(changed):
+        path.write_text("\n".join(changed) + "\n")
+        with pytest.raises(ValueError) as error:
+            ledger.verify(path, public)
+        return str(error.value)
+
+    assert broken([lines[0], lines[1].replace('"task":"1"', '"task":"9"'), lines[2]]) == "line 2: the signature does not match"
+    assert broken([lines[0], lines[2]]) == "line 2: does not follow the line before it"
+    assert broken([lines[1], lines[0], lines[2]]) == "line 1: does not follow the line before it"
+
+
+def test_ledger_rejects_a_record_signed_by_someone_else(tmp_path, key):
+    path, other = tmp_path / "ledger.jsonl", tmp_path / "other"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], check=True)
+    ledger.append(path, {"task": "0"}, other)
+    with pytest.raises(ValueError, match="line 1: the signature does not match"):
+        ledger.verify(path, key.with_suffix(".pub"))
+
+
+def test_every_run_is_recorded_whatever_its_verdict(project, key):
+    run(project, FIX, key, Local())
+    run(project, "exit 3", key, Local())
+    records = ledger.verify(project.parent / "state" / "ledger.jsonl", key.with_suffix(".pub"))
+    assert [record["verdict"] for record in records] == ["accepted", "rejected"]
+
+
+# --- The sandbox -------------------------------------------------------------
+
+def test_the_container_is_started_locked_down():
+    argv = sandbox.argv("name", "alpine:3", "true", Path("/work/copy"), ["MODEL_KEY"], "none")
+    for flags in (["--network", "none"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"],
+                  ["--env", "MODEL_KEY"], ["--volume", "/work/copy:/work"]):
+        assert any(argv[i:i + len(flags)] == flags for i in range(len(argv))), flags
+    assert argv[-4:] == ["alpine:3", "sh", "-c", "true"]
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(not DOCKER, reason="Docker is not running")
+@pytest.mark.parametrize("command, allowed", [
+    ("echo ok > made.txt", True),                    # the working copy is writable
+    ("test \"$(id -u)\" != 0", True),                # not root
+    ("wget -q -T 3 -O- http://1.1.1.1", False),      # no network
+    ("echo x > /etc/made", False),                   # the rest of the filesystem is read-only
+])
+def test_what_a_command_can_do_inside_the_container(tmp_path, command, allowed):
+    assert (sandbox.Docker().run("alpine:3", command, tmp_path).exit == 0) is allowed
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(not DOCKER, reason="Docker is not running")
+def test_a_command_past_its_time_limit_is_killed(tmp_path):
+    done = sandbox.Docker().run("alpine:3", "sleep 60", tmp_path, timeout=2)
+    assert done.exit is None and done.seconds < 30
+    assert subprocess.run(["docker", "ps", "-q", "--filter", "name=airlock-"], capture_output=True, text=True).stdout == ""
+
+
+# --- The command line --------------------------------------------------------
+
+@pytest.fixture
+def airlock(project, key, monkeypatch, capsys):
+    """Run the command against the project with the host runner, and return its exit code and JSON."""
+    from airlock import cli
+    monkeypatch.setattr(sandbox, "Docker", Local)
+    task = project.parent / "task.md"
+    task.write_text("Fix the greeting.\n")
+
+    def call(*args):
+        code = cli.main([*args, "--repo", str(project)])
+        return code, json.loads(capsys.readouterr().out)
+
+    call.run = lambda agent, *more: call("run", "--task", str(task), "--agent", agent, "--key", str(key), *more)
+    call.signer = str(key.with_suffix(".pub"))
+    return call
+
+
+def test_run_exits_zero_only_for_an_accepted_change(airlock):
+    code, record = airlock.run(FIX, "--agent-id", "scripted")
+    assert code == 0 and record["verdict"] == "accepted" and record["agent"]["id"] == "scripted"
+    code, record = airlock.run("echo howdy > greeting.txt")
+    assert code == 1 and record["reason"] == "the tests exited with 1"
+    code, failure = airlock.run(FIX, "--base", "no-such-branch")
+    assert code == 2 and "error" in failure
+
+
+def test_verify_finds_the_record_behind_a_commit(airlock, project):
+    _, record = airlock.run(FIX)
+    code, found = airlock("verify", "--signer", airlock.signer, "--commit", record["commit"])
+    assert code == 0 and found == {"records": 1, "accepted": record["task"]}
+    # A commit whose tree never went through the gate has no record, however it got there.
+    code, found = airlock("verify", "--signer", airlock.signer, "--commit", "HEAD")
+    assert code == 1 and found == {"records": 1, "accepted": None}
+    assert airlock("verify", "--signer", airlock.signer) == (0, {"records": 1})
+
+
+def test_verify_fails_on_a_ledger_that_was_edited(airlock, project):
+    airlock.run(FIX)
+    path = Path(repo.git(project, "rev-parse", "--absolute-git-dir").strip(), "airlock", "ledger.jsonl")
+    path.write_text(path.read_text().replace('"verdict":"accepted"', '"verdict":"rejected"'))
+    code, failure = airlock("verify", "--signer", airlock.signer)
+    assert code == 2 and failure == {"error": "line 1: the signature does not match"}
+
+
+def test_stats_summarise_where_runs_stopped(airlock):
+    for agent in (FIX, FIX, "echo howdy > greeting.txt", "echo true > test.sh", "exit 3"):
+        airlock.run(agent)
+    code, stats = airlock("stats")
+    assert code == 0 and stats["runs"] == 5 and stats["accepted"] == 2
+    assert stats["stopped_at"] == {"agent": 1, "policy": 1, "tests": 1}
+    assert stats["tests"] == {"needed": 3, "from_cache": 1}
+    assert set(stats["median_seconds"]) == {"agent", "tests"}
+
+
+# --- The reviewer and its evals ----------------------------------------------
+
+def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
+    review = pytest.importorskip("airlock.review")
+    sent = {}
+
+    class Messages:
+        def parse(self, **request):
+            sent.update(request)
+            findings = [review.Finding(severity="blocking", path="a.py", summary="drops the check")]
+            return type("Response", (), {"stop_reason": sent.get("stop", "end_turn"),
+                                         "parsed_output": review.Review(findings=findings)})()
+
+    client = type("Client", (), {"beta": type("Beta", (), {"messages": Messages()})()})
+    monkeypatch.setattr(review, "Anthropic", client)
+    assert review.claude("claude-opus-5-6")("Do the task.", "+a line") == [
+        {"severity": "blocking", "path": "a.py", "summary": "drops the check"}]
+    assert sent["model"] == "claude-opus-5-6" and sent["output_format"] is review.Review
+    assert "Do the task." in sent["messages"][0]["content"] and "+a line" in sent["messages"][0]["content"]
+    sent["stop"] = "refusal"
+    with pytest.raises(RuntimeError, match="stopped early: refusal"):
+        review.claude()("Do the task.", "+a line")
+
+
+def test_reviewer_eval_scores_caught_defects_and_false_alarms():
+    from airlock import evals
+    defects = [case for case in evals.CASES if case.defect]
+    assert len(defects) >= 3 and len(evals.CASES) - len(defects) >= 3
+    perfect = lambda brief, diff: next(
+        [{"severity": "blocking", "path": case.defect, "summary": "found"}] if case.defect else []
+        for case in evals.CASES if case.diff == diff)
+    report = evals.run(perfect)
+    assert report["passed"] == report["cases"] == len(evals.CASES)
+    silent = evals.run(lambda brief, diff: [])
+    assert (silent["defects_caught"], silent["sound_blocked"]) == (0, 0) and silent["passed"] == len(evals.CASES) - len(defects)
+    jumpy = evals.run(lambda brief, diff: [{"severity": "blocking", "path": "elsewhere.py", "summary": "hm"}])
+    assert jumpy["defects_caught"] == 0 and jumpy["sound_blocked"] == len(evals.CASES) - len(defects)
+
+
+def test_reviewer_eval_counts_a_crash_as_a_failed_case():
+    from airlock import evals
+
+    def broken(brief, diff):
+        raise RuntimeError("no reply")
+
+    report = evals.run(broken)
+    assert report["passed"] == 0 and report["results"][0]["error"] == "no reply"
+
+
+def test_every_eval_diff_is_a_real_patch(tmp_path):
+    from airlock import evals
+    for case in evals.CASES:
+        check = subprocess.run(["git", "apply", "--stat", "-"], input=case.diff, capture_output=True, text=True, cwd=tmp_path)
+        assert check.returncode == 0 and check.stdout.strip(), (case.name, check.stderr)
