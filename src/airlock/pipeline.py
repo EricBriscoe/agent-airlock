@@ -71,7 +71,8 @@ def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: di
             return "agent", "the agent changed nothing"
 
         record["changed_lines"] = repo.changed_lines(root, base, tree)
-        record["policy"] = policy.violations(config, record["changed"], record["changed_lines"])
+        record["policy"] = policy.violations(config, record["changed"], repo.binary(root, base, tree),
+                                             record["changed_lines"])
         if record["policy"]:
             return "policy", record["policy"][0]
 

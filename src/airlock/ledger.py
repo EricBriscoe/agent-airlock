@@ -18,11 +18,16 @@ def _digest(line: str) -> str:
     return hashlib.sha256(line.encode()).hexdigest()
 
 
+def latest(path: Path) -> str:
+    """The hash of the newest line, which covers every line before it. Empty when there are none."""
+    lines = path.read_text().splitlines() if path.exists() else []
+    return _digest(lines[-1]) if lines else ""
+
+
 def append(path: Path, record: dict[str, Any], key: Path) -> dict[str, Any]:
     """Sign `record` with the private key at `key` and add it to the end of the ledger."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = path.read_text().splitlines() if path.exists() else []
-    entry = {"prev": _digest(lines[-1]) if lines else "", "record": record}
+    entry = {"prev": latest(path), "record": record}
     signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=_canonical(entry),
                             capture_output=True, text=True)
     if signed.returncode:
@@ -37,8 +42,12 @@ def read(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line)["record"] for line in path.read_text().splitlines()]
 
 
-def verify(path: Path, signer: Path) -> list[dict[str, Any]]:
-    """Every record, once each line is shown to follow the one before it and to be signed by the public key at `signer`."""
+def verify(path: Path, signer: Path, expected: str | None = None) -> list[dict[str, Any]]:
+    """Every record, once each line is shown to follow the one before it and to be signed by the public key at `signer`.
+
+    What remains after the newest lines are removed is still a valid ledger. Only `expected`, the hash `latest` gave
+    when they were there, shows that they are gone.
+    """
     records, prev = [], ""
     with tempfile.TemporaryDirectory() as scratch:
         allowed, signature = Path(scratch, "allowed"), Path(scratch, "signature")
@@ -58,4 +67,6 @@ def verify(path: Path, signer: Path) -> list[dict[str, Any]]:
                 raise ValueError(f"line {number}: the signature does not match")
             records.append(entry["record"])
             prev = _digest(line)
+    if expected is not None and prev != expected:
+        raise ValueError("the newest line is not the expected one")
     return records

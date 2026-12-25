@@ -163,13 +163,26 @@ def test_rules_come_from_the_base_commit_not_the_working_tree(project, key):
     assert run(project, "echo howdy > greeting.txt", key, Local())["stage"] == "tests"
 
 
+def test_a_null_byte_does_not_hide_a_large_change(project, key):
+    # Git calls a file with an early null byte binary, counts none of its lines and leaves them out of the diff.
+    agent = f"{FIX}; printf '#\\0\\n' > extra.sh; yes 'echo surprise' | head -n 5000 >> extra.sh"
+    record = run(project, agent, key, Local())
+    assert (record["stage"], record["reason"]) == ("policy", "extra.sh is binary")
+    with (project / "airlock.toml").open("a") as file:
+        file.write('binary = ["*.sh"]\n')
+    commit(project)
+    assert run(project, agent, key, Local())["verdict"] == "accepted"
+
+
 # --- Policy ------------------------------------------------------------------
 
-def test_policy_protects_paths_and_limits_size():
-    config = policy.load('image = "alpine:3"\ntest = "true"\nprotected = [".github/*", "*.lock"]\nmax_changed_lines = 10\n')
-    assert policy.violations(config, ["src/a.py"], 10) == []
-    assert policy.violations(config, [".github/workflows/ci.yml", "uv.lock", "src/a.py"], 11) == [
-        ".github/workflows/ci.yml is protected", "uv.lock is protected", "11 changed lines is over the limit of 10"]
+def test_policy_protects_paths_and_limits_binary_files_and_size():
+    config = policy.load('image = "alpine:3"\ntest = "true"\nprotected = [".github/*", "*.lock"]\nbinary = ["*.png"]\n'
+                         'max_changed_lines = 10\n')
+    assert policy.violations(config, ["src/a.py", "logo.png"], ["logo.png"], 10) == []
+    assert policy.violations(config, [".github/workflows/ci.yml", "uv.lock", "src/a.py"], ["src/a.py"], 11) == [
+        ".github/workflows/ci.yml is protected", "uv.lock is protected", "src/a.py is binary",
+        "11 changed lines is over the limit of 10"]
 
 
 def test_policy_needs_an_image_and_a_test_command():
@@ -206,6 +219,22 @@ def test_ledger_rejects_a_record_signed_by_someone_else(tmp_path, key):
     ledger.append(path, {"task": "0"}, other)
     with pytest.raises(ValueError, match="line 1: the signature does not match"):
         ledger.verify(path, key.with_suffix(".pub"))
+
+
+def test_ledger_with_its_newest_records_removed_fails_against_the_expected_hash(tmp_path, key):
+    path, public = tmp_path / "ledger.jsonl", key.with_suffix(".pub")
+    for n in range(3):
+        ledger.append(path, {"task": str(n)}, key)
+    expected = ledger.latest(path)
+    assert len(ledger.verify(path, public, expected)) == 3
+    path.write_text(path.read_text().splitlines(keepends=True)[0])
+    # What is left is a valid ledger, so only the expected hash gives the removal away.
+    assert len(ledger.verify(path, public)) == 1
+    with pytest.raises(ValueError, match="the newest line is not the expected one"):
+        ledger.verify(path, public, expected)
+    path.write_text("")
+    with pytest.raises(ValueError, match="the newest line is not the expected one"):
+        ledger.verify(path, public, expected)
 
 
 def test_every_run_is_recorded_whatever_its_verdict(project, key):
@@ -275,12 +304,26 @@ def test_run_exits_zero_only_for_an_accepted_change(airlock):
 
 def test_verify_finds_the_record_behind_a_commit(airlock, project):
     _, record = airlock.run(FIX)
+    code, checked = airlock("verify", "--signer", airlock.signer)
+    assert code == 0 and checked["records"] == 1
     code, found = airlock("verify", "--signer", airlock.signer, "--commit", record["commit"])
-    assert code == 0 and found == {"records": 1, "accepted": record["task"]}
+    assert code == 0 and found == checked | {"accepted": record["task"]}
     # A commit whose tree never went through the gate has no record, however it got there.
     code, found = airlock("verify", "--signer", airlock.signer, "--commit", "HEAD")
-    assert code == 1 and found == {"records": 1, "accepted": None}
-    assert airlock("verify", "--signer", airlock.signer) == (0, {"records": 1})
+    assert code == 1 and found == checked | {"accepted": None}
+
+
+def test_verify_compares_the_ledger_with_the_latest_hash_it_printed_before(airlock, project):
+    airlock.run(FIX)
+    airlock.run("exit 3")
+    _, checked = airlock("verify", "--signer", airlock.signer)
+    assert airlock("verify", "--signer", airlock.signer, "--latest", checked["latest"]) == (0, checked)
+    path = Path(repo.git(project, "rev-parse", "--absolute-git-dir").strip(), "airlock", "ledger.jsonl")
+    path.write_text(path.read_text().splitlines(keepends=True)[0])
+    # An empty hash, as from an unset variable in a script, must not turn the check off.
+    for expected in (checked["latest"], ""):
+        code, failure = airlock("verify", "--signer", airlock.signer, "--latest", expected)
+        assert code == 2 and failure == {"error": "the newest line is not the expected one"}
 
 
 def test_verify_fails_on_a_ledger_that_was_edited(airlock, project):

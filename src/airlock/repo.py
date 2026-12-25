@@ -49,6 +49,12 @@ def changed_lines(root: Path, base: str, tree: str) -> int:
     return sum(int(count) for row in rows for count in row.split("\t")[:2] if count != "-")
 
 
+def binary(root: Path, base: str, tree: str) -> list[str]:
+    """Changed paths git treats as binary. Their lines are not counted and their contents are not in the diff."""
+    rows = git(root, "diff", "--numstat", "--no-renames", "-z", base, tree).split("\0")[:-1]
+    return [path for added, _, path in (row.split("\t", 2) for row in rows) if added == "-"]
+
+
 def diff(root: Path, base: str, tree: str) -> str:
     return git(root, "diff", "--no-renames", base, tree)
 

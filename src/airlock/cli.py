@@ -34,12 +34,15 @@ def _run(args: argparse.Namespace) -> Result:
 
 
 def _verify(args: argparse.Namespace) -> Result:
-    records = ledger.verify(_state(args) / "ledger.jsonl", Path(args.signer))
+    path = _state(args) / "ledger.jsonl"
+    latest = ledger.latest(path) if args.latest is None else args.latest
+    records = ledger.verify(path, Path(args.signer), latest)
+    result = {"records": len(records), "latest": latest}
     if not args.commit:
-        return 0, {"records": len(records)}
+        return 0, result
     tree = repo.git(Path(args.repo), "rev-parse", "--verify", f"{args.commit}^{{tree}}").strip()
     task = next((record["task"] for record in records if record.get("tree") == tree and record["verdict"] == "accepted"), None)
-    return int(task is None), {"records": len(records), "accepted": task}
+    return int(task is None), result | {"accepted": task}
 
 
 def _stats(args: argparse.Namespace) -> Result:
@@ -90,6 +93,8 @@ def _parser() -> argparse.ArgumentParser:
 
     sub = command("verify", _verify, "Check the ledger, and optionally that a commit's contents were accepted")
     sub.add_argument("--signer", required=True, help="SSH public key the records must be signed with")
+    sub.add_argument("--latest", metavar="HASH",
+                     help="fail unless this is the newest line's hash, as an earlier verify printed it")
     sub.add_argument("--commit", help="also find the accepted record for this commit's tree")
 
     command("stats", _stats, "Where runs stopped, how long each stage took, and how often tests were reused")
