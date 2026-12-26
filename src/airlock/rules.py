@@ -34,15 +34,15 @@ def violations(config: Config, changed: Mapping[str, int | None], links: Collect
     `links` are the paths that are symbolic links, before or after it.
     """
     def matches(path: str, patterns: Sequence[str]) -> bool:
-        # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` all name the folder
-        # and everything in it. Case is ignored, because a Mac puts `Tests/a` and `tests/a` in the same place.
+        # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` are the same.
+        # Case is ignored, because a Mac puts `Tests/a` and `tests/a` in the same place.
         rooted = [os.path.normpath("/" + pattern.lstrip("/")).casefold() for pattern in patterns]
         plain = [pattern.replace("**/", "*").replace("[", "[[]") for pattern in rooted]
-        return any(fnmatchcase(f"/{path}".casefold(), form)
-                   for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
+        return any(fnmatchcase(f"/{path}".casefold(), pattern) for pattern in plain)
 
     # `airlock.toml` holds these rules, and `.gitattributes` can change what git writes to disk for a protected file.
     protected = ["airlock.toml", "*.gitattributes", *config.protected]
+    protected += [f"{pattern}/*" for pattern in protected]  # a folder is protected with everything in it
     found = [f"{path} is protected" for path in changed if matches(path, protected)]
     found += [f"{path} is or was a link" for path in changed if path in links]  # it could stand in for a protected file
     found += [f"{path} is binary" for path, lines in changed.items() if lines is None and not matches(path, config.binary)]

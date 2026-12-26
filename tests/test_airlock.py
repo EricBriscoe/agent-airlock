@@ -220,8 +220,8 @@ def test_rules_come_from_the_commit_not_the_working_tree(project, key, host):
 def test_rules_protect_paths_and_limit_binary_files_and_size():
     config = rules.load(TOML + 'protected = [".github/*", "*.lock"]\nbinary = ["*.png"]\nmax_changed_lines = 10\n')
     assert rules.violations(config, {"src/a.py": 10, "logo.png": None}) == []
-    assert rules.violations(config, {".github/workflows/ci.yml": 5, "uv.lock": 6, "src/a.py": None}) == [
-        ".github/workflows/ci.yml is protected", "uv.lock is protected", "src/a.py is binary",
+    assert rules.violations(config, {".github/workflows/ci.yml": 5, "uv.lock": 6, "a.png/a.py": None}) == [
+        ".github/workflows/ci.yml is protected", "uv.lock is protected", "a.png/a.py is binary",
         "11 changed lines is over the limit of 10"]
 
 
