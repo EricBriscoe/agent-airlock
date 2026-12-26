@@ -30,7 +30,7 @@ RUN npm install -g @anthropic-ai/claude-code
 END
 ```
 
-Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`, and later edits count once you commit them:
+Commit an `airlock.toml`, and any later edits to it. The agent finds the task in `$AIRLOCK_TASK`:
 
 ```toml
 image = "my-agent"
@@ -72,16 +72,16 @@ Write the task in a file and run `airlock run task.md`.
 </picture>
 
 - The agent's copy has no `.git`, and git reads what the agent wrote without your hooks, filters or settings, so nothing it leaves behind runs on your machine before you merge.
-- The rules come from the commit, and `airlock.toml` is always protected, so an agent cannot loosen them.
-- Both containers run as your user, with no capabilities, a read-only filesystem outside `/work` and `/tmp`, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited.
+- `airlock.toml` is always protected, so an agent cannot loosen the rules.
+- Both containers run as your user, with no capabilities, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited. They can write only to `/work`, `/tmp`, `/dev/shm` and volumes the image declares, and cannot run programs from `/tmp`.
 - The record keeps the last 2,000 characters the tests printed, but nothing the agent printed, since that may hold a secret.
 
 ## Limits
 
 - Passing your tests proves only what they check, and the agent's code can end a test run early so that it looks like a pass. Read the diff before you merge.
 - Containers share the host's kernel. This holds back a careless or misled agent, not a kernel exploit.
-- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. Whoever can commit `airlock.toml` chooses the command that gets those secrets, as with a CI workflow.
-- The reviewer reads text the agent wrote and can be talked round. So it runs last and can only reject.
+- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. Whoever can commit `airlock.toml` chooses the command that gets those secrets, as with a CI workflow. Docker also passes in any proxy set in `~/.docker/config.json`.
+- The reviewer reads text the agent wrote and can be talked round.
 - New files that `.gitignore` covers are left out of the change without a warning. Submodules are empty in the agent's copy and what it writes there is dropped. Git LFS files are pointers.
 - A merge or rebase onto newer commits gives contents that were never tested, so `airlock verify --commit` finds no record of them.
 - A ledger whose newest lines were removed is still valid. To catch that, keep the `latest` hash that `airlock verify` prints and pass it back with `--latest`.
