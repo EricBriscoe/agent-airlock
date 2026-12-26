@@ -26,18 +26,18 @@ def setting(root: Path, *query: str) -> str:
 
 
 @contextmanager
-def _isolated(root: Path, files: Path | None = None) -> Iterator[Callable[..., str]]:
-    """Git for the checkout in `files`, with this repository's objects but none of its hooks, filters or settings.
+def _isolated(root: Path, directory: Path | None = None) -> Iterator[Callable[..., str]]:
+    """Git for the files in `directory`, with this repository's objects but none of its hooks, filters or settings.
 
     Those can name a script in the repository, which the agent may have rewritten, and git would run it on the host.
     """
     hash_name, objects = git(root, "rev-parse", "--show-object-format", "--path-format=absolute", "--git-path",
                              "objects").splitlines()
     with tempfile.TemporaryDirectory() as scratch:
-        env = {"PATH": os.environ["PATH"], "GIT_DIR": scratch, "GIT_WORK_TREE": str(files or scratch),
+        env = {"PATH": os.environ["PATH"], "GIT_DIR": scratch, "GIT_WORK_TREE": str(directory or scratch),
                "GIT_OBJECT_DIRECTORY": objects, "GIT_DEFAULT_HASH": hash_name,
                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-        isolated = partial(git, files or Path(scratch), env=env)
+        isolated = partial(git, directory or Path(scratch), env=env)
         isolated("init", "--quiet", "--template=")
         yield isolated
 

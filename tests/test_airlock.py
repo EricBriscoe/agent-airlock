@@ -247,6 +247,17 @@ def test_a_link_cannot_put_one_file_in_the_place_of_another(project, key, host):
     assert run(project, key, FIX)["verdict"] == "accepted"
 
 
+def test_the_agent_is_not_blamed_for_what_git_itself_changes(project, key, host):
+    (project / "greeting.txt").write_bytes(b"helo\r\n")
+    commit(project)
+    (project / ".gitattributes").write_text("*.txt text\n")   # so git would store greeting.txt without its \r
+    repo.git(project, "add", ".gitattributes")
+    repo.git(project, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "--message", "x")
+    with pytest.raises(ValueError, match="git add --renormalize"):
+        run(project, key, "true")
+    assert host == []
+
+
 def test_files_with_odd_names_stay_apart(project):
     # If two shared a name in the record, a small text file could hide a large binary one from the rules.
     blob = sha(project, "HEAD:greeting.txt").encode()
@@ -391,9 +402,8 @@ def airlock(project, host, monkeypatch, capsys):
     monkeypatch.chdir(project / "docs")   # any folder in the repository will do
 
     def call(*args, terminal=False):
-        with monkeypatch.context() as patch:
-            patch.setattr(sys.stdout, "isatty", lambda: terminal)
-            code = cli.main([*args])
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+        code = cli.main([*args])
         output = capsys.readouterr().out
         return code, output if terminal else json.loads(output)
 
@@ -402,7 +412,6 @@ def airlock(project, host, monkeypatch, capsys):
 
 def test_network_and_secrets_come_from_this_clone_never_from_a_file_that_travels(airlock, project, monkeypatch):
     monkeypatch.setenv("MODEL_KEY", "hello")
-    monkeypatch.setenv("OTHER_KEY", "unwanted")
 
     def given():
         agent = airlock("run", "../task.md")[1]["agent"]

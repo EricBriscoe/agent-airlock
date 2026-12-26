@@ -26,7 +26,7 @@ def _key(root: Path) -> Path:
     if repo.setting(root, "--get", "gpg.format") != "ssh" or not key or key.startswith(("ssh-", "key::")):
         key = str(Path.home() / ".ssh" / "id_ed25519")  # not set, or not a file
     if not (root / key).is_file():
-        raise ValueError(f"no SSH key at {root / key}: make one with ssh-keygen -t ed25519")
+        raise ValueError(f"no SSH key at {root / key}: make one there with ssh-keygen -t ed25519")
     return root / key.removesuffix(".pub")
 
 

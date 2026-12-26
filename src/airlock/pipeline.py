@@ -65,6 +65,9 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
         with tempfile.TemporaryDirectory() as scratch:
             work = Path(scratch, "work")
             repo.export(root, base, work)
+            if repo.snapshot(root, base, work) != repo.git(root, "rev-parse", f"{base}^{{tree}}").strip():
+                raise ValueError("git would change files the agent has not touched, most likely their line endings: "
+                                 "run git add --renormalize . and commit")
             env = {"AIRLOCK_TASK": task} | {name: os.environ[name] for name in secrets}
             done = sandbox.run(image, command, work, env=env, network=network, timeout=config.timeout)
             record["agent"]["seconds"] = round(done.seconds, 2)
