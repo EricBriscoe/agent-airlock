@@ -36,7 +36,7 @@ Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`:
 
 ```toml
 image = "my-agent"
-agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
+agent = 'claude -p --permission-mode acceptEdits -- "$AIRLOCK_TASK"'
 test = "node --test"
 
 # Optional. Only `protected` differs from the default, which leaves your tests unprotected:
@@ -60,7 +60,7 @@ git config --add airlock.secret ANTHROPIC_API_KEY
 Write the task in a file and run `airlock run task.md`.
 
 - `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, Claude also reviews a change that passes its tests.
-- `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also checks that a run accepted exactly the files on main, and exits 1 if none did.
+- `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also checks that a run accepted exactly the files on main, and exits 1 if none did. Only the agent's change was judged, not what was there before.
 - `airlock stats` counts where runs stopped and how long each stage takes.
 - `airlock eval` scores the Claude reviewer on six built-in diffs, four with a planted defect.
 
