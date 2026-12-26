@@ -328,6 +328,7 @@ def test_no_container_outlives_its_run(project, tmp_path, stop):
     waiting = f"sleep 90 # {uuid.uuid4()}"
     running = lambda: waiting in subprocess.run(["docker", "ps", "--no-trunc"], capture_output=True, text=True).stdout
     (tmp_path / "task.md").write_text(TASK)
+    signal.signal(signal.SIGINT, signal.default_int_handler)      # a shell ignores it for what it runs in the background
     slow, removing = tmp_path / "docker", tmp_path / "removing"   # a docker that says when it starts to remove
     slow.write_text(f'#!/bin/sh\n[ "$1" = rm ] && touch {removing} && sleep 1\nexec {shutil.which("docker")} "$@"\n')
     slow.chmod(0o755)
