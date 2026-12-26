@@ -21,10 +21,10 @@ def _root() -> Path:
 
 
 def _key(root: Path) -> Path:
-    """The SSH key file git signs commits with, or else the usual one."""
+    """The private half of the SSH key git signs commits with, or else of the usual one."""
     configured = root / repo.setting(root, "--type=path", "--get", "user.signingkey")
     if repo.setting(root, "--get", "gpg.format") == "ssh" and configured.is_file():
-        return configured
+        return Path(str(configured).removesuffix(".pub"))
     usual = Path.home() / ".ssh" / "id_ed25519"
     if not usual.is_file():
         raise ValueError(f"no SSH key at {usual}: make one with ssh-keygen -t ed25519")
@@ -72,7 +72,7 @@ def _run(args: argparse.Namespace) -> Result:
 
 def _verify(args: argparse.Namespace) -> Result:
     root = _root()
-    signer = Path(args.signer or f"{str(_key(root)).removesuffix('.pub')}.pub")
+    signer = Path(args.signer or f"{_key(root)}.pub")
     records, latest = ledger.verify(pipeline.ledger_path(root), signer)
     if args.latest not in (None, latest):
         raise ValueError("the newest line is not the expected one")

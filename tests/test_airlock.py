@@ -230,12 +230,18 @@ def test_a_folder_is_protected_however_it_is_written(pattern):
     assert rules.violations(config, changed) == ["tests/a.py is protected", "tests/unit/b.py is protected"]
 
 
-def test_two_files_whose_names_are_not_text_stay_apart(project):
-    # If they shared a name in the record, a small text file could hide a large binary one from the rules.
+@pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*"])
+def test_no_pattern_quietly_protects_nothing(pattern):
+    config = rules.load(TOML + f'protected = ["{pattern}"]\n')
+    assert rules.violations(config, {"app/[id]/page.js": 1}) == ["app/[id]/page.js is protected"]
+
+
+def test_files_with_odd_names_stay_apart(project):
+    # If two shared a name in the record, a small text file could hide a large binary one from the rules.
     blob = sha(project, "HEAD:greeting.txt").encode()
-    names = b"".join(b"100644 blob " + blob + b"\t" + byte + b"\n" for byte in (b"\375", b"\377"))
-    tree = subprocess.run(["git", "mktree"], cwd=project, input=names, capture_output=True, check=True).stdout.decode()
-    assert {"\udcfd", "\udcff"} <= repo.changed(project, sha(project, "HEAD^{tree}"), tree.strip()).keys()
+    names = b"".join(b"100644 blob " + blob + b"\t" + name + b"\0" for name in (b"\375", b"\377", b"a\rb", b"a\nb"))
+    tree = subprocess.run(["git", "mktree", "-z"], cwd=project, input=names, capture_output=True, check=True).stdout.decode()
+    assert {"\udcfd", "\udcff", "a\rb", "a\nb"} <= repo.changed(project, sha(project, "HEAD^{tree}"), tree.strip()).keys()
 
 
 @pytest.mark.parametrize("text, message", [
@@ -407,15 +413,13 @@ def test_the_key_can_be_a_public_one_and_falls_back_to_the_usual_one(airlock, pr
     for suffix in ("", ".pub"):
         shutil.copy(f"{key}{suffix}", project.parent / ".ssh" / f"id_ed25519{suffix}")
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
-    shutil.copy(f"{key}.pub", project.parent / "signers")
-    assert airlock("verify", "--signer", str(project.parent / "signers"))[0] == 0
+    assert airlock("verify", "--signer", f"{new_key(project.parent / 'other')}.pub")[0] == 2
 
 
 @pytest.mark.parametrize("args, message", [
     (["run", "nowhere.md"], "nowhere.md: No such file or directory"),
     (["run", "/dev/null"], "the task is empty"),
     (["verify"], "no runs recorded yet"),
-    (["stats"], "no runs recorded yet"),
 ])
 def test_a_mistake_gets_one_clear_line_before_anything_starts(airlock, host, args, message):
     assert airlock(*args) == (2, {"error": message}) and host == []

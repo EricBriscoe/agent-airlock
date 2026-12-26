@@ -11,11 +11,10 @@ from pathlib import Path
 
 def git(root: Path, *args: str, env: Mapping[str, str] | None = None, failure: str = "") -> str:
     """What the command prints. If it fails, the error says `failure`, or else what git said."""
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="surrogateescape",
-                          env=env)
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=env)
     if done.returncode:
-        raise RuntimeError(failure or done.stderr.strip() or f"git {args[0]} failed")
-    return done.stdout
+        raise RuntimeError(failure or done.stderr.decode(errors="replace").strip() or f"git {args[0]} failed")
+    return done.stdout.decode(errors="surrogateescape")  # not text=True, which would turn \r in a file name into \n
 
 
 def setting(root: Path, *query: str) -> str:

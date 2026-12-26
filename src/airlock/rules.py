@@ -40,9 +40,10 @@ def load(text: str) -> Config:
 def violations(config: Config, changed: Mapping[str, int | None]) -> list[str]:
     """What is wrong with a change, given its paths and their changed lines, or None for a binary file."""
     def matches(path: str, patterns: Sequence[str]) -> bool:
-        # `*` also matches `/`, and `tests/`, `/tests` and `./tests` all name the folder and everything in it.
-        plain = [os.path.normpath(pattern).lstrip("/").replace("**/", "*") for pattern in patterns]
-        return any(fnmatchcase(path, pattern) or fnmatchcase(path, f"{pattern}/*") for pattern in plain)
+        # `*` also matches `/`, `[` is only itself, and `tests/`, `/tests` and `./tests` all name the folder and
+        # everything in it.
+        plain = [os.path.normpath(f"/./{pattern}").replace("**/", "*").replace("[", "[[]") for pattern in patterns]
+        return any(fnmatchcase(f"/{path}", form) for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
 
     # An agent may never loosen its own rules, so `airlock.toml` is always protected.
     found = [f"{path} is protected" for path in changed if matches(path, ["airlock.toml", *config.protected])]
