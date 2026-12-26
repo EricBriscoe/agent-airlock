@@ -211,9 +211,8 @@ def test_rules_come_from_the_commit_not_the_working_tree(project, key, host):
     with pytest.raises(RuntimeError, match="airlock.toml has uncommitted edits: commit them first"):
         run(project, key, WRONG)
     assert host == []
-    (project / ".gitignore").write_text("airlock.toml\n")
     repo.git(project, "rm", "-q", "--cached", "airlock.toml")
-    commit(project)
+    commit(project, "greeting.txt")
     with pytest.raises(RuntimeError, match="airlock.toml is not in the current commit: commit it first"):
         run(project, key, FIX)
 
@@ -430,14 +429,16 @@ def test_the_key_is_the_one_git_signs_with_or_else_the_usual_one(airlock, projec
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     host.clear()
     # A mistyped path must not mean signing with some other key.
-    for value, error in (("/no/such/key", "no SSH key at /no/such/key: make one with ssh-keygen -t ed25519 -f"), ("~nobody-here/key", "fatal: failed to expand"),
+    for value, error in (("/no/such/key", "no SSH key at /no/such/key.pub: make one with ssh-keygen"),
+                         ("~nobody-here/key", "fatal: failed to expand"),
                          (key.with_suffix(".pub").read_text(), "no SSH key at")):   # git allows this, ssh-keygen does not
         repo.git(project, "config", "user.signingkey", value)
         code, failure = airlock("run", "../task.md")
         assert code == 2 and failure["error"].startswith(error) and host == []
     (project.parent / ".ssh").mkdir()
-    for suffix in ("", ".pub"):
-        shutil.copy(f"{key}{suffix}", project.parent / ".ssh" / f"id_ed25519{suffix}")
+    shutil.copy(f"{key}.pub", project.parent / ".ssh" / "id_ed25519.pub")
+    assert airlock("run", "../task.md")[1]["error"].startswith("could not sign with")   # it looked in ssh-agent
+    shutil.copy(key, project.parent / ".ssh" / "id_ed25519")
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     for signer in (f"{new_key(project.parent / 'other')}.pub", ""):   # empty, as from an unset variable in a script
         assert airlock("verify", "--signer", signer)[0] == 2

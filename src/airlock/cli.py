@@ -25,9 +25,10 @@ def _key(root: Path) -> Path:
     key = repo.setting(root, "--type=path", "--get", "user.signingkey")
     if repo.setting(root, "--get", "gpg.format") != "ssh" or not key or key.startswith(("ssh-", "key::")):
         key = str(Path.home() / ".ssh" / "id_ed25519")  # not set, or not a file
-    if not (root / key).is_file():
-        raise ValueError(f"no SSH key at {root / key}: make one with ssh-keygen -t ed25519 -f {root / key.removesuffix('.pub')}")
-    return root / key.removesuffix(".pub")
+    path = root / key.removesuffix(".pub")
+    if not Path(f"{path}.pub").is_file():
+        raise ValueError(f"no SSH key at {path}.pub: make one with ssh-keygen -t ed25519 -f {path}")
+    return path
 
 
 def _reviewer() -> pipeline.Reviewer:
