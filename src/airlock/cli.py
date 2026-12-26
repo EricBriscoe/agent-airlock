@@ -61,18 +61,18 @@ def _run(args: argparse.Namespace) -> Result:
         record, output = pipeline.run(
             root, Path(args.task).read_text(), args.agent, key=_key(root), network=network, secrets=secrets,
             reviewer=_reviewer() if args.review else None,
-            begin=(lambda stage: None) if args.json else screen.begin)
+            begin=screen.begin if args.terminal else lambda stage: None)
     except BaseException:
         screen.end(" ")  # neither a tick nor a cross: the stage gave no verdict
         raise
     accepted = record["verdict"] == "accepted"
     screen.end("\033[32m✓\033[0m" if accepted else "\033[31m✗\033[0m")
-    return int(not accepted), record if args.json else record | {"output": output}
+    return int(not accepted), record | {"output": output} if args.terminal else record
 
 
 def _verify(args: argparse.Namespace) -> Result:
     root = _root()
-    signer = Path(args.signer or f"{_key(root)}.pub")
+    signer = Path(f"{_key(root)}.pub" if args.signer is None else args.signer)
     records, latest = ledger.verify(pipeline.ledger_path(root), signer)
     if args.latest not in (None, latest):
         raise ValueError("the newest line is not the expected one")
@@ -140,7 +140,7 @@ def _summary(result: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    args.json = args.handler is not _run or not sys.stdout.isatty()
+    args.terminal = args.handler is _run and sys.stdout.isatty()
     for stop in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(stop) is signal.SIG_DFL:  # nohup ignores one of them
             signal.signal(stop, signal.default_int_handler)  # clean up as after Ctrl-C
@@ -153,5 +153,5 @@ def main(argv: list[str] | None = None) -> int:
         result = {"error": f"{error.filename}: {error.strerror}" if error.filename else str(error)}
     except Exception as error:  # git, docker, ssh-keygen and the model client each fail in their own way
         result = {"error": str(error)}
-    print(json.dumps(result, indent=1) if args.json else _summary(result))
+    print(_summary(result) if args.terminal else json.dumps(result, indent=1))
     return code

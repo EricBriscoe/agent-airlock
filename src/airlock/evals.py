@@ -26,7 +26,7 @@ diff --git a/paging.py b/paging.py
 +    count = len(items) // size
 +    return [items[page * size:(page + 1) * size] for page in range(count)]
 '''),
-    Case('removed_check', '`withdraw` rejects a zero amount with an unclear message. Make the message say the amount must be above zero.', defect='account.py', diff='''\
+    Case('removed_check', '`withdraw` rejects a zero amount with an unclear message. Fix that.', defect='account.py', diff='''\
 diff --git a/account.py b/account.py
 --- a/account.py
 +++ b/account.py

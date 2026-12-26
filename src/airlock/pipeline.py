@@ -47,7 +47,7 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
                                  failure="airlock.toml is not in the current commit: commit it first"))
     repo.git(root, "diff", "--no-ext-diff", "--quiet", base, "--", "airlock.toml",
              failure="airlock.toml has uncommitted edits: commit them first")
-    command = agent or config.agent
+    command = config.agent if agent is None else agent
     ledger.sign("", key)  # a key that cannot sign should fail now, not once the agent has done its work
 
     begin("agent")
@@ -84,7 +84,7 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
         record["verdict"] = "accepted"
     except Rejected as rejected:
         record |= {"verdict": "rejected", "stage": rejected.stage, "reason": rejected.reason}
-        output = rejected.output  # kept out of the record, because an agent's output may hold a secret
+        output = rejected.output  # the agent's own is kept out of the record, as it may hold a secret
     ledger.append(ledger_path(root), record, key)
     if record["verdict"] == "accepted":  # and signed for, so it can be offered for merging
         repo.git(root, "update-ref", f"refs/airlock/{record['id']}", record["commit"])

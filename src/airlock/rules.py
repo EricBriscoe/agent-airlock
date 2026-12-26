@@ -15,7 +15,7 @@ class Config:
     test: str                # command that must exit 0
     max_changed_lines: int = 400
     timeout: int = 600       # seconds, for the agent and again for the tests
-    protected: list[str] = field(default_factory=list)  # files, folders or patterns the agent may not change
+    protected: list[str] = field(default_factory=list)  # files and folders the agent may not change; * and ? are wildcards
     binary: list[str] = field(default_factory=list)     # the same for binary files it may, whose contents go unchecked
 
 
@@ -40,9 +40,10 @@ def load(text: str) -> Config:
 def violations(config: Config, changed: Mapping[str, int | None]) -> list[str]:
     """What is wrong with a change, given its paths and their changed lines, or None for a binary file."""
     def matches(path: str, patterns: Sequence[str]) -> bool:
-        # `*` also matches `/`, `[` is only itself, and `tests/`, `/tests` and `./tests` all name the folder and
-        # everything in it.
-        plain = [os.path.normpath(f"/./{pattern}").replace("**/", "*").replace("[", "[[]") for pattern in patterns]
+        # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` all name the folder
+        # and everything in it.
+        rooted = [os.path.normpath("/" + pattern.lstrip("/")) for pattern in patterns]
+        plain = [pattern.replace("**/", "*").replace("[", "[[]") for pattern in rooted]
         return any(fnmatchcase(f"/{path}", form) for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
 
     # An agent may never loosen its own rules, so `airlock.toml` is always protected.

@@ -231,7 +231,7 @@ def test_a_folder_is_protected_however_it_is_written(pattern):
 
 
 @pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*"])
-def test_no_pattern_quietly_protects_nothing(pattern):
+def test_the_whole_repository_and_names_with_brackets_can_be_protected(pattern):
     config = rules.load(TOML + f'protected = ["{pattern}"]\n')
     assert rules.violations(config, {"app/[id]/page.js": 1}) == ["app/[id]/page.js is protected"]
 
@@ -413,7 +413,8 @@ def test_the_key_can_be_a_public_one_and_falls_back_to_the_usual_one(airlock, pr
     for suffix in ("", ".pub"):
         shutil.copy(f"{key}{suffix}", project.parent / ".ssh" / f"id_ed25519{suffix}")
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
-    assert airlock("verify", "--signer", f"{new_key(project.parent / 'other')}.pub")[0] == 2
+    for signer in (f"{new_key(project.parent / 'other')}.pub", ""):   # empty, as from an unset variable in a script
+        assert airlock("verify", "--signer", signer)[0] == 2
 
 
 @pytest.mark.parametrize("args, message", [
