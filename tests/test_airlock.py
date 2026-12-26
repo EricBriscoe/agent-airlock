@@ -147,6 +147,15 @@ def test_the_tests_run_on_a_clean_copy_of_what_will_be_committed(project, key, a
     assert record["changed"] == {"note.txt": 1} and record["reason"] == "the tests exited with 1"
 
 
+def test_tests_that_pass_without_printing_what_they_must_are_refused(project, key, anywhere):
+    # Some test commands exit 0 when they find no tests at all. The text may come long before the end of the output.
+    (project / "airlock.toml").write_text(TOML.replace('test = "true"', 'test = "cat greeting.txt; seq 9999"') + 'test_must_print = "hello"\n')
+    commit(project)
+    record = run(project, key, WRONG)
+    assert (record["stage"], record["reason"]) == ("tests", "the tests exited with 0 but did not print 'hello'")
+    assert run(project, key, FIX)["verdict"] == "accepted"
+
+
 def test_tracked_files_that_git_ignores_and_submodules_stay_in_the_commit(project, key, anywhere):
     (project / ".gitignore").write_text("*.log\n")
     (project / "kept.log").write_text("tracked all the same\n")
@@ -247,6 +256,19 @@ def test_rules_protect_paths_and_limit_binary_files_and_size():
     assert rules.violations(config, {".github/workflows/ci.yml": 5, "uv.lock": 6, "a.png/a.py": None}) == [
         ".github/workflows/ci.yml is protected", "uv.lock is protected", "a.png/a.py is binary",
         "11 changed lines is over the limit of 10"]
+
+
+@pytest.mark.parametrize("path", [
+    "tests/a.py", "pkg/add_test.go", "src/add.test.js", "src/add.spec.ts", "spec/add_spec.rb", "conftest.py", "vitest.config.ts",
+    "package.json", "web/package.json", "jest.config.js", "pyproject.toml", "tox.ini", "Makefile", "Cargo.toml", "pom.xml",
+    "build.gradle.kts", "gradlew", "mvnw", "vite.config.ts", ".rspec", "phpunit.xml.dist", "composer.json",
+    ".github/workflows/ci.yml", ".gitlab-ci.yml"])
+def test_tests_and_what_decides_how_they_run_are_protected_unless_the_rules_say_otherwise(path):
+    changed = {path: 1, "src/add.py": 1, "job_spec.py": 1, "package-lock.json": 1}
+    assert rules.violations(rules.load(TOML), changed) == [
+        f"{path} is protected", "to choose what is protected, set `protected` in airlock.toml, which replaces the whole default list"]
+    assert rules.violations(rules.load(TOML), {"airlock.toml": 1}) == ["airlock.toml is protected"]   # whatever is listed
+    assert rules.violations(rules.load(TOML + "protected = []\n"), changed) == []
 
 
 @pytest.mark.parametrize("pattern", ["tests", "tests/", "/tests/", "./tests/*", "tests/**", "tests/**/*.py", "Tests"])

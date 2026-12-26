@@ -40,12 +40,15 @@ agent = 'claude -p --permission-mode acceptEdits -- "$AIRLOCK_TASK"'
 # For Codex: agent = 'mkdir ~/.codex && printenv CODEX_AUTH > ~/.codex/auth.json && codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -- "$AIRLOCK_TASK"'
 test = "node --test"
 
-# Optional. Only `protected` differs from the default, which leaves your tests unprotected:
-protected = ["*test*", ".github"]  # paths the agent may not touch, from the root; * matches /
+# Optional:
+test_must_print = "# pass 12"      # rejects a run that exits 0 without it, as when no tests are found
+protected = ["*test*", ".github"]  # replaces the default; paths from the root; * matches /
 max_changed_lines = 400            # added plus removed
 timeout = 600                      # seconds for each container
 binary = []                        # binary files it may change, such as "*.png"
 ```
+
+Without `protected`, the agent may not change or add tests, the CI settings of GitHub, GitLab and CircleCI, or common files that decide what a test command runs, such as `package.json`, `pyproject.toml` and `Makefile` ([full list](src/airlock/rules.py)). Anything with `test` in its path counts as a test.
 
 The agent has no network and none of your environment variables until you allow them. To use your Claude plan, sign in with `claude setup-token`, which prints a token that lasts a year, and hand that over:
 
@@ -81,7 +84,7 @@ Write the task in a file and run `airlock run task.md`.
 
 ## Limits
 
-- Passing your tests proves only what they check, and the agent's code can end a test run early so that it looks like a pass. A reviewer can be talked round by text in the change. Read the diff before you merge.
+- Passing your tests proves only what they check. The agent's code runs in the same process, so it can end a run early or print the text `test_must_print` asks for: that setting catches an empty run, not cheating. A reviewer can be talked round by text in the change. Read the diff before you merge.
 - Containers share the host's kernel. This holds back a careless or misled agent, not a kernel exploit.
 - An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. It can also write them into its change or its review, and so into the commit or the record. Whoever has a plan's token can use the plan until it expires. Whoever can commit `airlock.toml` chooses the command that gets those secrets and does the review, as with a CI workflow. Docker also passes any proxy set in `~/.docker/config.json` to every container.
 - New files that `.gitignore` covers are left out of the change without a warning. Submodules are empty in the agent's copy and what it writes there is dropped. Git LFS files are pointers. On a Mac, a rename that only changes case is lost.

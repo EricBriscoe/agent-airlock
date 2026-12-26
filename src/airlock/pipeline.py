@@ -127,6 +127,8 @@ def _judge(root: Path, config: rules.Config, record: dict[str, Any], begin: Call
     record["tests"] = {"exit": done.exit, "output_tail": done.output[-2000:], "seconds": round(done.seconds, 2)}
     if done.exit != 0:
         raise Rejected("tests", _ended("the tests", done.exit), done.output)
+    if config.test_must_print not in done.output:
+        raise Rejected("tests", f"the tests exited with 0 but did not print {config.test_must_print!r}", done.output)
 
 
 def _review(ask: Callable[[str, Path], sandbox.Run], task: str, diff: str, record: dict[str, Any]) -> None:
