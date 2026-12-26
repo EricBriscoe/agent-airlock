@@ -45,6 +45,8 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
     base = repo.git(root, "rev-parse", "--verify", "HEAD", failure="the repository has no commits yet").strip()
     config = rules.load(repo.git(root, "show", f"{base}:airlock.toml",
                                  failure="airlock.toml is not in the current commit: commit it first"))
+    repo.git(root, "diff", "--no-ext-diff", "--quiet", base, "--", "airlock.toml",
+             failure="airlock.toml has uncommitted edits: commit them first")
     command = agent or config.agent
     ledger.sign("", key)  # a key that cannot sign should fail now, not once the agent has done its work
 

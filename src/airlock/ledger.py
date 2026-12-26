@@ -1,4 +1,4 @@
-"""A signed record of every run. Each line names the line before it and is signed with the runner's SSH key."""
+"""A signed record of every verdict. Each line names the line before it and is signed with the runner's SSH key."""
 
 import fcntl
 import hashlib

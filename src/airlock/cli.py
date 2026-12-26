@@ -132,7 +132,8 @@ def _summary(result: dict[str, Any]) -> str:
     elif result["verdict"] == "accepted":
         text = f"\nAccepted. To merge it:\n\n  git merge refs/airlock/{result['id']}"
     else:
-        text = f"\nRejected: {result['reason'][:2000]}\n\n{indent(result['output'][-2000:], '  ')}".rstrip()
+        reason = " ".join(result["reason"][:2000].split())  # on one line, so that a file name cannot add its own verdict
+        text = f"\nRejected: {reason}\n\n{indent(result['output'][-2000:], '  ')}".rstrip()
     # The agent may have chosen these words, so they must not be able to steer the terminal.
     return "".join(char if char.isprintable() or char in "\n\t" else "?" for char in text)
 
