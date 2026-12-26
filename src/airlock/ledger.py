@@ -30,7 +30,7 @@ def sign(text: str, key: Path) -> str:
     done = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=text,
                           capture_output=True, text=True, start_new_session=True)  # so it cannot ask at the terminal
     if done.returncode:
-        raise RuntimeError(f"could not sign with {key}. If it has a passphrase, run ssh-add first. "
+        raise RuntimeError(f"could not sign with {key}. If it has a passphrase, run ssh-add {key} first. "
                            f"ssh-keygen said: {done.stderr.strip()}")
     return done.stdout
 
