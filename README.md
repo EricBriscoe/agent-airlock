@@ -40,10 +40,10 @@ agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
 test = "node --test"
 
 # Optional. Only `protected` differs from the default, which leaves your tests unprotected:
-protected = ["*test*", ".github"]      # files the agent may not touch; * also matches /
-max_changed_lines = 400                # added plus removed
-timeout = 600                          # seconds for the agent, and again for the tests
-binary = []                            # binary files it may change, such as "*.png"
+protected = ["*test*", ".github"]  # paths the agent may not touch, from the root; * matches /
+max_changed_lines = 400            # added plus removed
+timeout = 600                      # seconds for the agent, and again for the tests
+binary = []                        # binary files it may change, such as "*.png"
 ```
 
 The agent has no network and none of your environment variables until you allow them. Claude Code needs both:

@@ -14,8 +14,8 @@ class Config(BaseModel, extra="forbid", strict=True):
     test: str                   # command that must exit 0
     max_changed_lines: int = 400
     timeout: PositiveInt = 600  # seconds, for the agent and again for the tests
-    protected: list[str] = []   # files and folders the agent may not add or change; * and ? are wildcards
-    binary: list[str] = []      # binary files it may add or change unchecked; any other is refused
+    protected: list[str] = []   # paths the agent may not touch, from the root; * matches /
+    binary: list[str] = []      # what git takes to be binary is refused unless listed here
 
 
 def load(text: str) -> Config:
