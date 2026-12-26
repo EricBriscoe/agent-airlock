@@ -1,1 +1,1 @@
-"""Run one coding-agent task in a throwaway container and keep a signed record of what came out."""
+"""Run a coding agent in a container and get a commit to merge only if it follows your rules and passes your tests."""

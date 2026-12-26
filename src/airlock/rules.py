@@ -14,7 +14,7 @@ class Config(BaseModel, extra="forbid", strict=True):
     test: str                   # command that must exit 0
     max_changed_lines: int = 400
     timeout: PositiveInt = 600  # seconds, for the agent and again for the tests
-    protected: list[str] = []   # files and folders the agent may not change; * and ? are wildcards
+    protected: list[str] = []   # files and folders the agent may not add or change; * and ? are wildcards
     binary: list[str] = []      # the same for binary files it may, whose contents go unchecked
 
 
@@ -33,12 +33,13 @@ def violations(config: Config, changed: Mapping[str, int | None]) -> list[str]:
     def matches(path: str, patterns: Sequence[str]) -> bool:
         # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` all name the folder
         # and everything in it. Case is ignored, because a Mac puts `Tests/a` and `tests/a` in the same place.
-        rooted = [os.path.normpath("/" + pattern.lstrip("/")).lower() for pattern in patterns]
+        rooted = [os.path.normpath("/" + pattern.lstrip("/")).casefold() for pattern in patterns]
         plain = [pattern.replace("**/", "*").replace("[", "[[]") for pattern in rooted]
-        return any(fnmatchcase(f"/{path}".lower(), form) for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
+        return any(fnmatchcase(f"/{path}".casefold(), form) for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
 
-    # An agent may never loosen its own rules, so `airlock.toml` is always protected.
-    found = [f"{path} is protected" for path in changed if matches(path, ["airlock.toml", *config.protected])]
+    # `airlock.toml` holds these rules, and `.gitattributes` can change what git writes to disk for a protected file.
+    protected = ["airlock.toml", "*.gitattributes", *config.protected]
+    found = [f"{path} is protected" for path in changed if matches(path, protected)]
     found += [f"{path} is binary" for path, lines in changed.items() if lines is None and not matches(path, config.binary)]
     total = sum(lines or 0 for lines in changed.values())
     if total > config.max_changed_lines:

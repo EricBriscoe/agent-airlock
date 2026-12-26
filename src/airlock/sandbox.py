@@ -49,13 +49,13 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
     exit = None
     # Ctrl-C reaches every process in the terminal's session. These get their own, so that it only reaches airlock,
     # which holds it back while the container starts: one that is only half made could not be removed.
-    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
     try:
         try:
             start = subprocess.run(argv(name, image, command, workdir, list(env), network), capture_output=True,
                                    text=True, env=os.environ | env, start_new_session=True)
         finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
         if start.returncode:
             raise RuntimeError(start.stderr.strip())
         try:

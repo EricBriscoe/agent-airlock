@@ -102,6 +102,7 @@ def test_a_change_that_passes_is_committed_under_its_own_ref(project, key, anywh
     ("true", "agent", "the agent changed nothing"),
     ("echo true > test.sh", "rules", "test.sh is protected"),
     ("echo 'test = \"true\"' >> airlock.toml", "rules", "airlock.toml is protected"),
+    ("mkdir sub; echo '*.sh eol=crlf' > sub/.gitattributes", "rules", "sub/.gitattributes is protected"),
     # Git counts no lines in a file with an early null byte and leaves it out of the diff.
     ("printf '#\\0\\n' > extra.sh", "rules", "extra.sh is binary"),
     (WRONG, "tests", "the tests exited with 1"),
@@ -159,9 +160,11 @@ def test_tracked_files_that_git_ignores_and_submodules_stay_in_the_commit(projec
 @pytest.mark.parametrize("setting, agent", [
     (("core.hooksPath", "hooks"), "mkdir hooks; cp spy.sh hooks/post-index-change"),
     (("core.fsmonitor", "./spy.sh"), "true"),
-    (("filter.spy.clean", "sh spy.sh"), "echo '* filter=spy' > .gitattributes"),
+    (("filter.spy.clean", "sh spy.sh"), "true"),
 ])
 def test_nothing_the_agent_wrote_runs_on_the_host(project, key, anywhere, tmp_path, setting, agent):
+    (project / ".gitattributes").write_text("* filter=spy\n")
+    commit(project)
     repo.git(project, "config", *setting)   # as tools like Husky do: git is told to run a file from the repository
     spy = f"printf '#!/bin/sh\\ntouch {tmp_path}/escaped\\n' > spy.sh; chmod +x spy.sh; {agent}"
     assert run(project, key, f"{FIX}; {spy}")["verdict"] == "accepted"
@@ -176,7 +179,6 @@ def test_nothing_the_agent_wrote_runs_on_the_host(project, key, anywhere, tmp_pa
     ("ln -s x .gitmodules", "git cannot store what the agent left: "),
 ])
 def test_what_git_cannot_safely_read_is_refused(project, key, anywhere, agent, reason):
-    # Git would obey the settings of a repository in here, which can name commands to run, and leave out its files.
     record = run(project, key, f"{FIX}; {agent}")
     assert record["stage"] == "agent" and record["reason"].startswith(reason)
 
@@ -459,7 +461,7 @@ def test_a_person_sees_everything_the_reviewer_found(airlock, monkeypatch):
     monkeypatch.setattr(cli, "_reviewer", lambda: lambda task, diff: findings)
     _, output = airlock("run", "../task.md", "--review", terminal=True)
     assert output.endswith("\n\nNote: a.py: two lines\n\nRejected: a.py: one; a.py: three\n")
-    del findings[0], findings[1]
+    findings[:] = findings[1:2]
     _, output = airlock("run", "../task.md", "--review", terminal=True)
     assert "\n\nNote: a.py: two lines\n\nAccepted." in output
 
