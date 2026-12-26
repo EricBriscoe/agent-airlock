@@ -82,7 +82,7 @@ Write the task in a file and run `airlock run task.md`.
 
 - Passing your tests proves only what they check, and the agent's code can end a test run early so that it looks like a pass. Read the diff before you merge.
 - Containers share the host's kernel. This holds back a careless or misled agent, not a kernel exploit.
-- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. Whoever can commit `airlock.toml` chooses the command that gets those secrets, as with a CI workflow. Docker also passes in any proxy set in `~/.docker/config.json`.
+- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. Whoever can commit `airlock.toml` chooses the command that gets those secrets, as with a CI workflow. Docker also passes any proxy set in `~/.docker/config.json` to both containers.
 - The reviewer reads text the agent wrote and can be talked round.
 - New files that `.gitignore` covers are left out of the change without a warning. Submodules are empty in the agent's copy and what it writes there is dropped. Git LFS files are pointers. On a Mac, a rename that only changes case is lost.
 - A merge or rebase onto newer commits gives contents that were never tested, so `airlock verify --commit` finds no record of them.

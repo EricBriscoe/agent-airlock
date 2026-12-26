@@ -47,7 +47,7 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
     name = f"airlock-{uuid.uuid4().hex[:12]}"
     started = time.monotonic()
     exit = None
-    # Ctrl-C reaches every process in the terminal's session. These get their own, so that it only reaches airlock,
+    # Ctrl-C reaches the terminal's whole foreground group. These get their own session, so that it only reaches airlock,
     # which holds it back while the container starts: one that is only half made could not be removed.
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
     try:

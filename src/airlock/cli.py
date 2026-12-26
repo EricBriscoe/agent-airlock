@@ -24,7 +24,7 @@ def _key(root: Path) -> Path:
     """The key file git signs commits with, or else ~/.ssh/id_ed25519. The private half may be only in ssh-agent."""
     key = repo.setting(root, "--type=path", "--get", "user.signingkey")
     if repo.setting(root, "--get", "gpg.format") != "ssh" or not key or key.startswith(("ssh-", "key::")):
-        key = str(Path.home() / ".ssh" / "id_ed25519")  # not set, or not a file
+        key = str(Path.home() / ".ssh" / "id_ed25519")  # not set, or set to the key itself
     path = root / key.removesuffix(".pub")
     if not Path(f"{path}.pub").is_file():
         raise ValueError(f"no SSH key at {path}.pub: make a pair with ssh-keygen -t ed25519 -f {path}, "
