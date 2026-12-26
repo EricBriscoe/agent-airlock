@@ -41,7 +41,8 @@ def project(tmp_path, key):
 
 def commit(root):
     repo.git(root, "add", "-A")
-    repo.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "Change")
+    repo.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Change")
 
 
 def sha(root, name):
@@ -239,7 +240,7 @@ def test_the_whole_repository_and_names_with_brackets_can_be_protected(pattern):
 def test_files_with_odd_names_stay_apart(project):
     # If two shared a name in the record, a small text file could hide a large binary one from the rules.
     blob = sha(project, "HEAD:greeting.txt").encode()
-    names = b"".join(b"100644 blob " + blob + b"\t" + name + b"\0" for name in (b"\375", b"\377", b"a\rb", b"a\nb"))
+    names = b"".join(b"100644 blob " + blob + b"\t" + name + b"\0" for name in (b"\xfd", b"\xff", b"a\rb", b"a\nb"))
     tree = subprocess.run(["git", "mktree", "-z"], cwd=project, input=names, capture_output=True, check=True).stdout.decode()
     assert {"\udcfd", "\udcff", "a\rb", "a\nb"} <= repo.changed(project, sha(project, "HEAD^{tree}"), tree.strip()).keys()
 
@@ -300,7 +301,8 @@ def test_the_ledger_survives_runs_that_end_together(tmp_path, key):
 
 def test_the_container_is_started_locked_down():
     argv = sandbox.argv("name", "alpine:3", "true", Path("/work/copy"), ["MODEL_KEY"], "none")
-    for flags in (["--network", "none"], ["--entrypoint", "sh"], ["--read-only"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"],
+    for flags in (["--network", "none"], ["--entrypoint", "sh"], ["--read-only"], ["--cap-drop", "ALL"],
+                  ["--security-opt", "no-new-privileges"], ["--memory", "2g", "--memory-swap", "2g"],
                   ["--env", "MODEL_KEY"], ["--volume", "/work/copy:/work"]):
         assert any(argv[i:i + len(flags)] == flags for i in range(len(argv))), flags
     assert argv[-3:] == ["alpine:3", "-c", "true"]
@@ -310,6 +312,7 @@ def test_the_container_is_started_locked_down():
 @pytest.mark.parametrize("command, allowed", [
     ("echo ok > made.txt", True),                    # the working copy is writable
     ("test \"$(id -u)\" != 0", True),                # not root
+    ("cp /bin/busybox /tmp/true; /tmp/true", True),   # programs run from /tmp, as `go test` needs
     ("wget -q -T 3 -O- http://1.1.1.1", False),      # no network
     ("echo x > /etc/made", False),                   # the rest of the filesystem is read-only
 ])
@@ -402,7 +405,7 @@ def test_network_and_secrets_come_from_this_clone_never_from_a_file_that_travels
     assert given() == ("bridge", ["MODEL_KEY"])
 
 
-def test_the_key_can_be_a_public_one_and_falls_back_to_the_usual_one(airlock, project, key, host):
+def test_the_key_is_the_one_git_signs_with_or_else_the_usual_one(airlock, project, key, host):
     repo.git(project, "config", "user.signingkey", f"{key}.pub")
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     host.clear()
@@ -415,6 +418,10 @@ def test_the_key_can_be_a_public_one_and_falls_back_to_the_usual_one(airlock, pr
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     for signer in (f"{new_key(project.parent / 'other')}.pub", ""):   # empty, as from an unset variable in a script
         assert airlock("verify", "--signer", signer)[0] == 2
+    # A mistyped path must not mean signing with some other key.
+    repo.git(project, "config", "user.signingkey", "/no/such/key")
+    code, failure = airlock("run", "../task.md")
+    assert code == 2 and failure["error"].startswith("no SSH key at /no/such/key")
 
 
 @pytest.mark.parametrize("args, message", [
@@ -486,15 +493,11 @@ def test_stats_summarise_where_runs_stopped(airlock):
 
 def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
     sent = {}
-
-    def parse(**request):
-        sent.update(request)
-        return response
-
     findings = [review.Finding(severity="blocking", path="a.py", summary="drops the check")]
     response = SimpleNamespace(stop_reason="end_turn", parsed_output=review.Review(findings=findings))
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None),
-                             beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
+                             beta=SimpleNamespace(messages=SimpleNamespace(
+                                 parse=lambda **request: sent.update(request) or response)))
     monkeypatch.setattr(review, "Anthropic", lambda: client)
     assert review.claude()("Do the task.", "+a line") == [
         {"severity": "blocking", "path": "a.py", "summary": "drops the check"}]

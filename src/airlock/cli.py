@@ -22,13 +22,12 @@ def _root() -> Path:
 
 def _key(root: Path) -> Path:
     """The private half of the SSH key git signs commits with, or else of the usual one."""
-    configured = root / repo.setting(root, "--type=path", "--get", "user.signingkey")
-    if repo.setting(root, "--get", "gpg.format") == "ssh" and configured.is_file():
-        return Path(str(configured).removesuffix(".pub"))
-    usual = Path.home() / ".ssh" / "id_ed25519"
-    if not usual.is_file():
-        raise ValueError(f"no SSH key at {usual}: make one with ssh-keygen -t ed25519")
-    return usual
+    key = repo.setting(root, "--type=path", "--get", "user.signingkey")
+    if repo.setting(root, "--get", "gpg.format") != "ssh" or not key or key.startswith(("ssh-", "key::")):
+        key = str(Path.home() / ".ssh" / "id_ed25519")  # nothing set, or a key itself and not the file it is in
+    if not (root / key).is_file():
+        raise ValueError(f"no SSH key at {root / key}: make one with ssh-keygen -t ed25519")
+    return root / key.removesuffix(".pub")
 
 
 def _reviewer() -> pipeline.Reviewer:
@@ -104,10 +103,11 @@ def _eval(args: argparse.Namespace) -> Result:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock", description="Run coding agents in containers and gate what they change.")
+    parser.set_defaults(terminal=False)
     commands = parser.add_subparsers(required=True)
 
     run = commands.add_parser("run", help="run an agent on one task and judge what it changed")
-    run.set_defaults(handler=_run)
+    run.set_defaults(handler=_run, terminal=sys.stdout.isatty())
     run.add_argument("task", help="file holding the task; the agent reads it from $AIRLOCK_TASK")
     run.add_argument("--agent", help="command that makes the change, instead of `agent` in airlock.toml")
     run.add_argument("--review", action="store_true", help="have Claude review a change that passes its tests")
@@ -140,7 +140,6 @@ def _summary(result: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    args.terminal = args.handler is _run and sys.stdout.isatty()
     for stop in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(stop) is signal.SIG_DFL:  # nohup ignores one of them
             signal.signal(stop, signal.default_int_handler)  # clean up as after Ctrl-C

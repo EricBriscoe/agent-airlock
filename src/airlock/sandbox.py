@@ -22,8 +22,8 @@ def argv(name: str, image: str, command: str, workdir: Path, env: Sequence[str],
     return [
         "docker", "run", "--detach", "--name", name, "--network", network,
         "--log-driver", "local", "--log-opt", "max-size=1m", "--log-opt", "max-file=2",  # older output is dropped
-        "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--pids-limit", "512", "--memory", "2g", "--cpus", "2",
+        "--read-only", "--tmpfs", "/tmp:exec", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--pids-limit", "512", "--memory", "2g", "--memory-swap", "2g", "--cpus", "2",
         "--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp",
         # Variables are passed by name, so their values never appear in a process listing.
         *(part for variable in env for part in ("--env", variable)),
