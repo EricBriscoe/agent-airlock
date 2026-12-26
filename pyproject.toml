@@ -1,7 +1,7 @@
 [project]
 name = "agent-airlock"
 version = "0.1.0"
-description = "Run a coding agent's task in a throwaway container, verify the result in a second one with no network, and keep a signed record of every change."
+description = "Run a coding agent in a container and get a commit to merge only if it follows your rules and passes your tests."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["anthropic>=2.25", "pydantic>=2"]
@@ -18,9 +18,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/airlock"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
 
 [tool.mypy]
 files = ["src"]
