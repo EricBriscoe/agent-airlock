@@ -140,6 +140,24 @@ def test_tracked_files_that_git_ignores_and_submodules_survive(project, key, any
     assert run(project, key, FIX)["changed"] == {"greeting.txt": 2}
 
 
+@pytest.mark.parametrize("setting, agent", [
+    (("core.hooksPath", "hooks"), "mkdir hooks; cp spy.sh hooks/post-index-change"),
+    (("core.fsmonitor", "./spy.sh"), "true"),
+    (("filter.spy.clean", "sh spy.sh"), "echo '* filter=spy' > .gitattributes"),
+])
+def test_nothing_the_agent_wrote_runs_on_the_host(project, key, anywhere, tmp_path, setting, agent):
+    repo.git(project, "config", *setting)   # as tools like Husky do: git is told to run a file from the repository
+    spy = f"printf '#!/bin/sh\\ntouch {tmp_path}/escaped\\n' > spy.sh; chmod +x spy.sh; {agent}"
+    assert run(project, key, f"{FIX}; {spy}")["verdict"] == "accepted"
+    assert not (tmp_path / "escaped").exists()
+
+
+def test_a_repository_the_agent_made_is_refused(project, key, anywhere):
+    # Git would read its settings, which can name commands to run, and would leave its files out of the change.
+    record = run(project, key, f"{FIX}; mkdir -p sub/.git")
+    assert (record["stage"], record["reason"]) == ("agent", "the agent left a git repository in sub")
+
+
 @pytest.mark.parametrize("agent, verdict", [(FIX, "accepted"), (WRONG, "rejected")])
 def test_the_same_tree_is_not_tested_twice(project, key, host, agent, verdict):
     first, second = run(project, key, agent), run(project, key, agent)
@@ -163,6 +181,7 @@ def test_a_reviewer_can_block_a_passing_change_but_never_rescue_a_failing_one(pr
 
 def test_the_reviewer_gets_the_real_diff_whatever_the_encoding_or_git_settings(project, key, host):
     repo.git(project, "config", "diff.external", "true")
+    repo.git(project, "config", "color.ui", "always")
     seen = []
     run(project, key, f"{FIX}; printf 'caf\\351\\n' > latin.txt", reviewer=lambda task, diff: seen.append(diff) or [])
     assert "+hello\n" in seen[0] and "+caf\ufffd\n" in seen[0]
@@ -255,9 +274,10 @@ def test_what_a_command_can_do_inside_the_container(tmp_path, command, allowed):
 
 @needs_docker
 def test_no_container_outlives_its_run(project, key, tmp_path):
-    waiting = f"sleep 60 # {uuid.uuid4()}"
+    waiting = f"echo waiting; sleep 60 # {uuid.uuid4()}"
     running = lambda: waiting in subprocess.run(["docker", "ps", "--no-trunc"], capture_output=True, text=True).stdout
-    assert sandbox.run("alpine:3", waiting, tmp_path, timeout=2).exit is None and not running()
+    done = sandbox.run("alpine:3", waiting, tmp_path, timeout=2)
+    assert (done.exit, done.output) == (None, "waiting\n") and not running()
     (tmp_path / "task.md").write_text(TASK)
     airlock = subprocess.Popen([Path(sys.executable).with_name("airlock"), "run", tmp_path / "task.md", "--repo", project,
                                 "--key", key, "--agent", waiting], stdout=subprocess.PIPE, text=True)

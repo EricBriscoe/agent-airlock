@@ -64,6 +64,9 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, base: str = "HEA
             record["seconds"]["agent"] = round(done.seconds, 2)
             if done.exit != 0:
                 raise Rejected("agent", _ended("the agent", done.exit), done.output)
+            for folder, _, _ in os.walk(work):
+                if os.path.lexists(Path(folder, ".git")):  # git would obey its settings and leave out its files
+                    raise Rejected("agent", f"the agent left a git repository in {os.path.relpath(folder, work)}")
             tree = record["tree"] = repo.snapshot(root, commit, work)
             record["changed"] = repo.changed(root, commit, tree)
             if not record["changed"]:

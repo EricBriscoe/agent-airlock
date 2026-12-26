@@ -48,8 +48,8 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
         done = subprocess.run(argv(name, image, command, workdir, list(env), network), stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ | env,
                               timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return Run(None, "", time.monotonic() - started)
+    except subprocess.TimeoutExpired as expired:
+        return Run(None, (expired.stdout or b"").decode(errors="replace"), time.monotonic() - started)
     finally:  # ending the client, on a time limit or Ctrl-C, leaves the container running
         subprocess.run(["docker", "kill", name], capture_output=True)
     if done.returncode == 125:  # docker itself failed, which says nothing about the command
