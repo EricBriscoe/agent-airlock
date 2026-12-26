@@ -28,7 +28,10 @@ class Review(BaseModel):
 
 def claude() -> Reviewer:
     client = Anthropic()
-    client.models.retrieve(MODEL)  # a bad key should fail now, not once the agent has done its work
+    try:
+        client.models.retrieve(MODEL)  # a bad key should fail now, not once the agent has done its work
+    except Exception as error:
+        raise RuntimeError(f"no access to Claude: set ANTHROPIC_API_KEY or run ant auth login ({error})") from None
 
     def review(task: str, diff: str) -> list[dict[str, str]]:
         response = client.beta.messages.parse(

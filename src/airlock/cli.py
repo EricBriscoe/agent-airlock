@@ -79,7 +79,7 @@ def _verify(args: argparse.Namespace) -> Result:
     result = {"records": len(records), "latest": latest}
     if args.commit is None:
         return 0, result
-    tree = repo.resolve(root, args.commit, "tree")
+    tree = repo.git(root, "rev-parse", "--verify", f"{args.commit}^{{tree}}", failure=f"no such commit: {args.commit}").strip()
     found = next((record["id"] for record in records if record["verdict"] == "accepted" and record["tree"] == tree), None)
     return int(found is None), result | {"accepted": found}
 

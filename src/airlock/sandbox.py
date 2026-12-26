@@ -26,7 +26,7 @@ def argv(name: str, image: str, command: str, workdir: Path, env: Sequence[str],
         "--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp",
         # Variables are passed by name, so their values never appear in a process listing.
         *(part for variable in env for part in ("--env", variable)),
-        "--volume", f"{workdir}:/work", "--workdir", "/work", image, "sh", "-c", command,
+        "--volume", f"{workdir}:/work", "--workdir", "/work", "--entrypoint", "sh", image, "-c", command,
     ]
 
 
@@ -46,18 +46,21 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
     name = f"airlock-{uuid.uuid4().hex[:12]}"
     started = time.monotonic()
     exit = None
+    # Ctrl-C reaches every process in the terminal's session. These get their own, so that it only reaches airlock.
     try:
         start = subprocess.run(argv(name, image, command, workdir, list(env), network), capture_output=True, text=True,
-                               env=os.environ | env, start_new_session=True)  # so Ctrl-C does not stop it halfway
+                               env=os.environ | env, start_new_session=True)
         if start.returncode:
             raise RuntimeError(start.stderr.strip())
         try:
-            exit = int(subprocess.run(["docker", "wait", name], capture_output=True, check=True, timeout=timeout).stdout)
+            exit = int(subprocess.run(["docker", "wait", name], capture_output=True, check=True, timeout=timeout,
+                                      start_new_session=True).stdout)
         except subprocess.TimeoutExpired:
             pass
         seconds = time.monotonic() - started
         logs = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               errors="replace")
         return Run(exit, logs.stdout, seconds)
-    finally:
-        subprocess.run(["docker", "rm", "--force", name], capture_output=True)
+    finally:  # Popen, because run() would kill this too on a second Ctrl-C, and the container would go on
+        subprocess.Popen(["docker", "rm", "--force", "--volumes", name], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True).wait()

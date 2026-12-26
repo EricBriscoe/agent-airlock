@@ -23,7 +23,7 @@ def load(text: str) -> Config:
         values = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"airlock.toml: {error}") from None
-    kinds = {field.name: get_origin(field.type) or field.type for field in fields(Config)}
+    kinds = {setting.name: get_origin(setting.type) or setting.type for setting in fields(Config)}
     for name, value in values.items():
         if name not in kinds:
             raise ValueError(f"airlock.toml: there is no setting called {name}")

@@ -18,11 +18,6 @@ def git(root: Path, *args: str, env: Mapping[str, str] | None = None, failure: s
     return done.stdout
 
 
-def resolve(root: Path, name: str, kind: str) -> str:
-    """The hash of the commit called `name`, or of its tree."""
-    return git(root, "rev-parse", "--verify", f"{name}^{{{kind}}}", failure=f"no such commit: {name}").strip()
-
-
 def setting(root: Path, *query: str) -> str:
     """What `git config` answers, or nothing when it is not set."""
     try:
@@ -43,8 +38,9 @@ def _isolated(root: Path, files: Path | None = None) -> Iterator[Callable[..., s
         env = {"PATH": os.environ["PATH"], "GIT_DIR": scratch, "GIT_WORK_TREE": str(files or scratch),
                "GIT_OBJECT_DIRECTORY": objects, "GIT_DEFAULT_HASH": hash_name,
                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-        git(root, "init", "--quiet", "--template=", env=env)
-        yield partial(git, root, env=env)
+        isolated = partial(git, files or Path(scratch), env=env)
+        isolated("init", "--quiet", "--template=")
+        yield isolated
 
 
 def export(root: Path, tree: str, into: Path) -> None:

@@ -61,6 +61,8 @@ def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
         for number, line in enumerate(_lines(path), 1):
             try:
                 entry = json.loads(line)
+                if _canonical(entry) != line:
+                    raise ValueError
                 signature.write_text(entry.pop("signature"))
                 follows = entry["prev"] == prev
             except (ValueError, KeyError, TypeError, AttributeError):
