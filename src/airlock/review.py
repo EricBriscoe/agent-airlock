@@ -38,7 +38,7 @@ def claude() -> Reviewer:
         response = client.beta.messages.parse(
             model=MODEL, max_tokens=16000, system=PROMPT, output_format=Review, output_config={"effort": "medium"},
             messages=[{"role": "user", "content": f"<task>\n{task}\n</task>\n\n<diff>\n{diff}\n</diff>"}],
-            fallbacks="default", betas=["server-side-fallback-2026-07-01"])  # a declined request is retried on another model
+            fallbacks="default", betas=["server-side-fallback-2026-07-01"])  # a declined request may be retried on another model
         if response.stop_reason != "end_turn" or response.parsed_output is None:
             raise RuntimeError(f"the reviewer stopped early: {response.stop_reason}")
         return [finding.model_dump() for finding in response.parsed_output.findings]

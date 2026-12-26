@@ -27,7 +27,8 @@ def _key(root: Path) -> Path:
         key = str(Path.home() / ".ssh" / "id_ed25519")  # not set, or not a file
     path = root / key.removesuffix(".pub")
     if not Path(f"{path}.pub").is_file():
-        raise ValueError(f"no SSH key at {path}.pub: make one with ssh-keygen -t ed25519 -f {path}")
+        raise ValueError(f"no SSH key at {path}.pub: make a pair with ssh-keygen -t ed25519 -f {path}, "
+                         f"or this half of an existing one with ssh-keygen -y -f {path} > {path}.pub")
     return path
 
 

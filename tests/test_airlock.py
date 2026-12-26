@@ -172,7 +172,7 @@ def test_nothing_the_agent_wrote_runs_on_the_host(project, key, anywhere, tmp_pa
 
 
 @pytest.mark.parametrize("agent, reason", [
-    ("mkdir -p sub/.git", "the agent left a git repository in sub"),
+    ("mkdir -p sub/.git", "the agent left a git repository at sub/.git"),
     ("mkdir -p sub/.git; chmod 311 sub", "the agent left a folder that cannot be read"),   # so it cannot be hidden
     ("mkfifo .gitignore", "the agent left .gitignore, which is not a readable file"),      # reading it never ends
     ("mkdir sub; touch sub/f; chmod 444 sub", "the agent left sub/f, which is not a readable file"),
@@ -429,7 +429,7 @@ def test_the_key_is_the_one_git_signs_with_or_else_the_usual_one(airlock, projec
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     host.clear()
     # A mistyped path must not mean signing with some other key.
-    for value, error in (("/no/such/key", "no SSH key at /no/such/key.pub: make one with ssh-keygen"),
+    for value, error in (("/no/such/key", "no SSH key at /no/such/key.pub: make a pair with ssh-keygen"),
                          ("~nobody-here/key", "fatal: failed to expand"),
                          (key.with_suffix(".pub").read_text(), "no SSH key at")):   # git allows this, ssh-keygen does not
         repo.git(project, "config", "user.signingkey", value)

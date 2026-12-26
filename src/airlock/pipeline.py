@@ -100,8 +100,8 @@ def _check_files(work: Path) -> None:
         raise Rejected("agent", "the agent left a folder that cannot be read")
 
     for folder, _, files in os.walk(work, onerror=unreadable):
-        if os.path.lexists(Path(folder, ".git")):  # git would obey its settings and leave out its files
-            raise Rejected("agent", f"the agent left a git repository in {os.path.relpath(folder, work)}")
+        if os.path.lexists(git := Path(folder, ".git")):  # git would obey its settings and leave out its files
+            raise Rejected("agent", f"the agent left a git repository at {git.relative_to(work)}")
         for path in (Path(folder, name) for name in files):
             if not os.path.islink(path) and not (os.path.isfile(path) and os.access(path, os.R_OK)):
                 raise Rejected("agent", f"the agent left {path.relative_to(work)}, which is not a readable file")
