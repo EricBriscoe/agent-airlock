@@ -29,34 +29,29 @@ def argv(name: str, image: str, command: str, workdir: Path, env: Sequence[str],
     ]
 
 
-def _docker(*args: str) -> str:
-    done = subprocess.run(["docker", *args], capture_output=True, text=True)
-    if done.returncode:
-        raise RuntimeError(done.stderr.strip())
-    return done.stdout.strip()
+def image_id(image: str) -> str:
+    """The image's content digest, so a record names exactly what ran. Pulls the image if it is not here."""
+    inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", image]
+    if subprocess.run(inspect, capture_output=True).returncode:
+        pull = subprocess.run(["docker", "pull", "--quiet", image], capture_output=True, text=True)
+        if pull.returncode:
+            raise RuntimeError(pull.stderr.strip())
+    return subprocess.run(inspect, capture_output=True, text=True, check=True).stdout.strip()
 
 
-class Docker:
-    def image_id(self, image: str) -> str:
-        """The image's content digest, so a record names exactly what ran."""
-        inspect = ("image", "inspect", "--format", "{{.Id}}", image)
-        if subprocess.run(["docker", *inspect], capture_output=True).returncode:
-            _docker("pull", "--quiet", image)
-        return _docker(*inspect)
-
-    def run(self, image: str, command: str, workdir: Path, *, env: Mapping[str, str] = {}, network: str = "none",
-            timeout: float = 600.0) -> Run:
-        """Run `command` with `workdir` mounted at /work. Without a named network the container has none."""
-        name = f"airlock-{uuid.uuid4().hex[:12]}"
-        started = time.monotonic()
-        try:
-            done = subprocess.run(argv(name, image, command, workdir, list(env), network), stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ | env,
-                                  timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return Run(None, "", time.monotonic() - started)
-        finally:  # ending the client, on a time limit or Ctrl-C, leaves the container running
-            subprocess.run(["docker", "kill", name], capture_output=True)
-        if done.returncode == 125:  # docker itself failed, which says nothing about the command
-            raise RuntimeError(done.stdout.strip())
-        return Run(done.returncode, done.stdout, time.monotonic() - started)
+def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping[str, str] = {},
+        network: str = "none") -> Run:
+    """Run `command` with `workdir` mounted at /work. Without a named network the container has none."""
+    name = f"airlock-{uuid.uuid4().hex[:12]}"
+    started = time.monotonic()
+    try:
+        done = subprocess.run(argv(name, image, command, workdir, list(env), network), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ | env,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return Run(None, "", time.monotonic() - started)
+    finally:  # ending the client, on a time limit or Ctrl-C, leaves the container running
+        subprocess.run(["docker", "kill", name], capture_output=True)
+    if done.returncode == 125:  # docker itself failed, which says nothing about the command
+        raise RuntimeError(done.stdout.strip())
+    return Run(done.returncode, done.stdout, time.monotonic() - started)

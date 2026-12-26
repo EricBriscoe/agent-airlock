@@ -1,4 +1,4 @@
-"""A reviewer that reads the diff with Claude. Needs: pip install 'agent-airlock[claude]'."""
+"""A reviewer that reads the diff with Claude."""
 
 from typing import Literal
 
@@ -25,13 +25,13 @@ class Review(BaseModel):
     findings: list[Finding]
 
 
-def claude(model: str = "claude-opus-5-6") -> Reviewer:
+def claude(model: str) -> Reviewer:
     client = Anthropic()
 
-    def review(brief: str, diff: str) -> list[dict[str, str]]:
+    def review(task: str, diff: str) -> list[dict[str, str]]:
         response = client.beta.messages.parse(
             model=model, max_tokens=16000, system=PROMPT, output_format=Review, output_config={"effort": "medium"},
-            messages=[{"role": "user", "content": f"<task>\n{brief}\n</task>\n\n<diff>\n{diff}\n</diff>"}],
+            messages=[{"role": "user", "content": f"<task>\n{task}\n</task>\n\n<diff>\n{diff}\n</diff>"}],
             fallbacks="default", betas=["server-side-fallback-2026-07-01"])  # a declined request is retried on another model
         if response.stop_reason != "end_turn" or response.parsed_output is None:
             raise RuntimeError(f"the reviewer stopped early: {response.stop_reason}")

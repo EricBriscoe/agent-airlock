@@ -1,7 +1,5 @@
 """Does a reviewer catch planted defects, and does it leave sound changes alone?"""
 
-import time
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,7 +9,7 @@ from .pipeline import Reviewer
 @dataclass(frozen=True)
 class Case:
     name: str
-    brief: str
+    task: str
     diff: str
     defect: str | None  # the file a blocking finding must name, or None for a change that should pass
 
@@ -122,26 +120,15 @@ diff --git a/units.py b/units.py
 )
 
 
-def run(reviewer: Reviewer, cases: Sequence[Case] = CASES) -> dict[str, Any]:
+def run(reviewer: Reviewer) -> dict[str, Any]:
     """Review every case. A defect is caught by a blocking finding in its file. A sound change passes with none."""
-    started, results = time.monotonic(), []
-    for case in cases:
-        result: dict[str, Any] = {"case": case.name, "defect": case.defect is not None}
+    results = []
+    for case in CASES:
+        result: dict[str, Any] = {"case": case.name, "defect": case.defect}
         try:
-            blocked = [finding["path"] for finding in reviewer(case.brief, case.diff) if finding["severity"] == "blocking"]
+            blocked = [finding["path"] for finding in reviewer(case.task, case.diff) if finding["severity"] == "blocking"]
             result |= {"blocked": blocked, "passed": case.defect in blocked if case.defect else not blocked}
         except Exception as error:  # one failed call should not hide the other cases
             result |= {"passed": False, "error": str(error)}
         results.append(result)
-    defects = [result for result in results if result["defect"]]
-    sound = [result for result in results if not result["defect"]]
-    return {
-        "cases": len(results),
-        "passed": sum(result["passed"] for result in results),
-        "defects": len(defects),
-        "defects_caught": sum(result["passed"] for result in defects),
-        "sound": len(sound),
-        "sound_blocked": sum(bool(result.get("blocked")) for result in sound),
-        "seconds": round(time.monotonic() - started, 1),
-        "results": results,
-    }
+    return {"cases": len(results), "passed": sum(result["passed"] for result in results), "results": results}

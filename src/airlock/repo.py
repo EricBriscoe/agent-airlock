@@ -1,4 +1,4 @@
-"""Git plumbing. Copies of trees go out, trees and commits come back, and no checkout or branch is touched."""
+"""The git commands airlock needs. None of them touches a checkout or a branch."""
 
 import os
 import subprocess
@@ -15,6 +15,19 @@ def git(root: Path, *args: str, env: Mapping[str, str] = {}) -> str:
     return done.stdout
 
 
+def state(root: Path) -> Path:
+    """Where the ledger and the test cache live: in the git directory, which every worktree shares."""
+    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "airlock")
+
+
+def resolve(root: Path, name: str, kind: str) -> str:
+    """The hash of the commit called `name`, or of its tree."""
+    try:
+        return git(root, "rev-parse", "--verify", "--quiet", f"{name}^{{{kind}}}").strip()
+    except RuntimeError:
+        raise ValueError(f"no such commit: {name}") from None
+
+
 def read(root: Path, commit: str, path: str) -> str | None:
     """A file's text at a commit, or None when the commit has no such file."""
     try:
@@ -23,18 +36,10 @@ def read(root: Path, commit: str, path: str) -> str | None:
         return None
 
 
-def resolve(root: Path, name: str) -> str:
-    """The hash of the commit or tree with this name."""
+def setting(root: Path, *query: str) -> list[str]:
+    """What `git config` answers, one value a line. Nothing when it is not set."""
     try:
-        return git(root, "rev-parse", "--verify", "--quiet", name).strip()
-    except RuntimeError:
-        raise ValueError(f"no such commit: {name.partition('^')[0]}") from None
-
-
-def setting(root: Path, name: str, *options: str) -> list[str]:
-    """Every value git's configuration has for a name."""
-    try:
-        return git(root, "config", *options, "--get-all", name).splitlines()
+        return git(root, "config", *query).splitlines()
     except RuntimeError:
         return []
 
@@ -56,21 +61,14 @@ def snapshot(root: Path, base: str, directory: Path) -> str:
         return git(root, "write-tree", env=index).strip()
 
 
-def changed(root: Path, base: str, tree: str) -> list[str]:
-    """Paths that differ. A rename counts as both its old and its new path."""
-    return git(root, "diff", "--name-only", "--no-renames", "-z", base, tree).split("\0")[:-1]
+def changed(root: Path, base: str, tree: str) -> dict[str, int | None]:
+    """The paths that differ and how many lines were added and removed in each. A rename is two paths.
 
-
-def changed_lines(root: Path, base: str, tree: str) -> int:
-    """Lines added plus lines removed. A binary file counts as none."""
-    rows = git(root, "diff", "--numstat", "--no-renames", base, tree).splitlines()
-    return sum(int(count) for row in rows for count in row.split("\t")[:2] if count != "-")
-
-
-def binary(root: Path, base: str, tree: str) -> list[str]:
-    """Changed paths git treats as binary. Their lines are not counted and their contents are not in the diff."""
+    Git counts no lines for a file it takes to be binary, and leaves its contents out of the diff. Those get None.
+    """
     rows = git(root, "diff", "--numstat", "--no-renames", "-z", base, tree).split("\0")[:-1]
-    return [path for added, _, path in (row.split("\t", 2) for row in rows) if added == "-"]
+    return {path: None if added == "-" else int(added) + int(removed)
+            for added, removed, path in (row.split("\t", 2) for row in rows)}
 
 
 def diff(root: Path, base: str, tree: str) -> str:
