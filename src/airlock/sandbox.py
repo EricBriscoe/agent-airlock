@@ -12,14 +12,15 @@ from pathlib import Path
 @dataclass(frozen=True)
 class Run:
     exit: int | None  # None when the time limit ended it
-    output: str       # standard output and error, in the order they were written
+    output: str       # the end of its standard output and error
     seconds: float
 
 
 def argv(name: str, image: str, command: str, workdir: Path, env: Sequence[str], network: str) -> list[str]:
     """The `docker run` line: no capabilities, a read-only root, and `workdir` as the only writable path that lasts."""
     return [
-        "docker", "run", "--rm", "--name", name, "--network", network,
+        "docker", "run", "--detach", "--name", name, "--network", network,
+        "--log-driver", "local", "--log-opt", "max-size=1m", "--log-opt", "max-file=2",  # older output is dropped
         "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--pids-limit", "512", "--memory", "2g", "--cpus", "2",
         "--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp",
@@ -44,14 +45,19 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
     """Run `command` with `workdir` mounted at /work. Without a named network the container has none."""
     name = f"airlock-{uuid.uuid4().hex[:12]}"
     started = time.monotonic()
+    exit = None
     try:
-        done = subprocess.run(argv(name, image, command, workdir, list(env), network), stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ | env,
-                              timeout=timeout)
-    except subprocess.TimeoutExpired as expired:
-        return Run(None, (expired.stdout or b"").decode(errors="replace"), time.monotonic() - started)
-    finally:  # ending the client, on a time limit or Ctrl-C, leaves the container running
-        subprocess.run(["docker", "kill", name], capture_output=True)
-    if done.returncode == 125:  # docker itself failed, which says nothing about the command
-        raise RuntimeError(done.stdout.strip())
-    return Run(done.returncode, done.stdout, time.monotonic() - started)
+        start = subprocess.run(argv(name, image, command, workdir, list(env), network), capture_output=True, text=True,
+                               env=os.environ | env)
+        if start.returncode:
+            raise RuntimeError(start.stderr.strip())
+        try:
+            exit = int(subprocess.run(["docker", "wait", name], capture_output=True, check=True, timeout=timeout).stdout)
+        except subprocess.TimeoutExpired:
+            pass
+        seconds = time.monotonic() - started
+        logs = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+        return Run(exit, logs.stdout, seconds)
+    finally:
+        subprocess.run(["docker", "rm", "--force", name], capture_output=True)

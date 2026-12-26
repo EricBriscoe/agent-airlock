@@ -1,6 +1,5 @@
 """One task, from a pinned commit to a verdict."""
 
-import json
 import os
 import tempfile
 import time
@@ -23,6 +22,11 @@ class Rejected(Exception):
         self.stage, self.reason, self.output = stage, reason, output
 
 
+def ledger_path(root: Path) -> Path:
+    """The ledger is in the git directory that every worktree shares."""
+    return Path(repo.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "airlock", "ledger.jsonl")
+
+
 def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "none",
         secrets: Sequence[str] = (), reviewer: Reviewer | None = None,
         begin: Callable[[str], None] = lambda stage: None) -> tuple[dict[str, Any], str]:
@@ -39,7 +43,8 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
         if not os.environ.get(name):
             raise ValueError(f"{name} is not set")
     base = repo.resolve(root, "HEAD", "commit")
-    config = rules.load(repo.read(root, base, "airlock.toml"))
+    config = rules.load(repo.git(root, "show", f"{base}:airlock.toml",
+                                 failure="airlock.toml is not in the current commit: commit it first"))
     command = agent or config.agent
     ledger.sign("", key)  # a key that cannot sign should fail now, not once the agent has done its work
 
@@ -52,7 +57,6 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
         "task_sha256": ledger.sha256(task),
         "agent": {"command_sha256": ledger.sha256(command), "network": network, "secrets": list(secrets)},
         "image": image,
-        "seconds": {},
     }
     output = ""
     try:
@@ -61,12 +65,10 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
             repo.export(root, base, work)
             env = {"AIRLOCK_TASK": task} | {name: os.environ[name] for name in secrets}
             done = sandbox.run(image, command, work, env=env, network=network, timeout=config.timeout)
-            record["seconds"]["agent"] = round(done.seconds, 2)
+            record["agent"]["seconds"] = round(done.seconds, 2)
             if done.exit != 0:
                 raise Rejected("agent", _ended("the agent", done.exit), done.output)
-            for folder, _, _ in os.walk(work, onerror=_unreadable):
-                if os.path.lexists(Path(folder, ".git")):  # git would obey its settings and leave out its files
-                    raise Rejected("agent", f"the agent left a git repository in {os.path.relpath(folder, work)}")
+            _check_files(work)
             tree = record["tree"] = repo.snapshot(root, base, work)
             record["changed"] = repo.changed(root, base, tree)
             if not record["changed"]:
@@ -78,14 +80,23 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
     except Rejected as rejected:
         record |= {"verdict": "rejected", "stage": rejected.stage, "reason": rejected.reason}
         output = rejected.output  # kept out of the record, because an agent's output may hold a secret
-    ledger.append(repo.state_dir(root) / "ledger.jsonl", record, key)
+    ledger.append(ledger_path(root), record, key)
     if record["verdict"] == "accepted":  # and signed for, so it can be offered for merging
         repo.git(root, "update-ref", f"refs/airlock/{record['id']}", record["commit"])
     return record, output
 
 
-def _unreadable(error: OSError) -> None:
-    raise Rejected("agent", "the agent left a folder that cannot be read")
+def _check_files(work: Path) -> None:
+    """Refuse what is not safe for git to read on the host."""
+    def unreadable(error: OSError) -> None:
+        raise Rejected("agent", "the agent left a folder that cannot be read")
+
+    for folder, _, files in os.walk(work, onerror=unreadable):
+        if os.path.lexists(Path(folder, ".git")):  # git would obey its settings and leave out its files
+            raise Rejected("agent", f"the agent left a git repository in {os.path.relpath(folder, work)}")
+        for path in (Path(folder, name) for name in files):
+            if not path.is_symlink() and not (path.is_file() and os.access(path, os.R_OK)):
+                raise Rejected("agent", f"the agent left {path.relative_to(work)}, which is not a readable file")
 
 
 def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], reviewer: Reviewer | None,
@@ -98,39 +109,22 @@ def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], 
         raise Rejected("rules", "; ".join(violations))
 
     begin("tests")
-    _test(root, config, record)
-    tests = record["tests"]
-    if tests["exit"] != 0:
-        raise Rejected("tests", _ended("the tests", tests["exit"]), tests["output_tail"])
+    with tempfile.TemporaryDirectory() as scratch:  # a fresh copy, and a container with no network and no secrets
+        work = Path(scratch, "work")
+        repo.export(root, tree, work)
+        done = sandbox.run(record["image"], config.test, work, timeout=config.timeout)
+    record["tests"] = {"exit": done.exit, "output_tail": done.output[-2000:], "seconds": round(done.seconds, 2)}
+    if done.exit != 0:
+        raise Rejected("tests", _ended("the tests", done.exit), record["tests"]["output_tail"])
 
     if reviewer:
         begin("review")
         started = time.monotonic()
-        record["review"] = reviewer(task, repo.diff(root, base, tree))
-        record["seconds"]["review"] = round(time.monotonic() - started, 2)
-        for finding in record["review"]:
+        findings = reviewer(task, repo.diff(root, base, tree))
+        record["review"] = {"findings": findings, "seconds": round(time.monotonic() - started, 2)}
+        for finding in findings:
             if finding["severity"] == "blocking":
                 raise Rejected("review", f"{finding['path']}: {finding['summary']}")
-
-
-def _test(root: Path, config: rules.Config, record: dict[str, Any]) -> None:
-    """Run the tests on a fresh copy of the tree, with no network and no secrets, and note the result in `record`.
-
-    The same image, command and tree should give the same result, so each combination is tested once.
-    """
-    saved = repo.state_dir(root) / "cache" / f"{ledger.sha256(record['image'] + config.test + record['tree'])}.json"
-    if saved.exists():
-        record["tests"] = json.loads(saved.read_text()) | {"cached": True}
-        return
-    with tempfile.TemporaryDirectory() as scratch:
-        work = Path(scratch, "work")
-        repo.export(root, record["tree"], work)
-        done = sandbox.run(record["image"], config.test, work, timeout=config.timeout)
-    record["seconds"]["tests"] = round(done.seconds, 2)
-    record["tests"] = {"exit": done.exit, "output_tail": done.output[-2000:], "cached": False}
-    if done.exit is not None:  # a time limit depends on the machine's load, so it is not a result to keep
-        saved.parent.mkdir(parents=True, exist_ok=True)
-        saved.write_text(json.dumps(record["tests"]))
 
 
 def _ended(what: str, exit: int | None) -> str:

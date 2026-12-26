@@ -27,9 +27,9 @@ def _lines(path: Path) -> list[str]:
 
 def sign(text: str, key: Path) -> str:
     done = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=text,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, start_new_session=True)  # so it cannot stop to ask for a passphrase
     if done.returncode:
-        raise RuntimeError(f"could not sign with {key}: {done.stderr.strip()}")
+        raise RuntimeError(f"could not sign with {key}. If it has a passphrase, run ssh-add first.")
     return done.stdout
 
 
@@ -49,7 +49,7 @@ def read(path: Path) -> list[dict[str, Any]]:
 
 
 def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
-    """Every record, once each line is shown to follow the one before it and to be signed by the public key at `signer`.
+    """Every record, once each line is shown to follow the one before it and to be signed by a public key in the file `signer`.
 
     Also returns the hash of the newest line, which covers every line before it. A ledger whose newest lines were
     removed is still valid, so only comparing that hash with an earlier one shows that they are gone.
@@ -57,7 +57,7 @@ def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
     records, prev = [], ""
     with tempfile.TemporaryDirectory() as scratch:
         allowed, signature = Path(scratch, "allowed"), Path(scratch, "signature")
-        allowed.write_text(f"runner {signer.read_text()}")
+        allowed.write_text("".join(f"runner {key}\n" for key in signer.read_text().splitlines()))
         for number, line in enumerate(_lines(path), 1):
             try:
                 entry = json.loads(line)

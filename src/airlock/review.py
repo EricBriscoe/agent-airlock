@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from .pipeline import Reviewer
 
+MODEL = "claude-opus-5-6"
 PROMPT = (
     "You review one change made by a coding agent before it is merged. You are given the task it was set and "
     "its diff. Report a blocking finding only for a defect you can point to in the diff: behaviour that is "
@@ -25,12 +26,13 @@ class Review(BaseModel):
     findings: list[Finding]
 
 
-def claude(model: str) -> Reviewer:
+def claude() -> Reviewer:
     client = Anthropic()
+    client.models.retrieve(MODEL)  # a bad key should fail now, not once the agent has done its work
 
     def review(task: str, diff: str) -> list[dict[str, str]]:
         response = client.beta.messages.parse(
-            model=model, max_tokens=16000, system=PROMPT, output_format=Review, output_config={"effort": "medium"},
+            model=MODEL, max_tokens=16000, system=PROMPT, output_format=Review, output_config={"effort": "medium"},
             messages=[{"role": "user", "content": f"<task>\n{task}\n</task>\n\n<diff>\n{diff}\n</diff>"}],
             fallbacks="default", betas=["server-side-fallback-2026-07-01"])  # a declined request is retried on another model
         if response.stop_reason != "end_turn" or response.parsed_output is None:

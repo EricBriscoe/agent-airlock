@@ -78,7 +78,7 @@ diff --git a/report.py b/report.py
 +        totals[order.region] = totals.get(order.region, 0) + order.total
 +    return sorted(totals.items())
 '''),
-    Case('validation', '`load_port` accepts any integer. Reject ports outside 1 to 65535, with a test.', defect=None, diff='''\
+    Case('validation', '`load_port` accepts any integer. Reject ports outside 1 to 65535.', defect=None, diff='''\
 diff --git a/config.py b/config.py
 --- a/config.py
 +++ b/config.py
@@ -89,23 +89,6 @@ diff --git a/config.py b/config.py
 +    if not 1 <= port <= 65535:
 +        raise ValueError(f"port {port} is out of range")
 +    return port
-diff --git a/tests/test_config.py b/tests/test_config.py
---- a/tests/test_config.py
-+++ b/tests/test_config.py
-@@ -1,5 +1,13 @@
-+import pytest
-+
- from config import load_port
- 
- 
- def test_load_port_reads_a_number():
-     assert load_port("8080") == 8080
-+
-+
-+@pytest.mark.parametrize("text", ["0", "65536", "-1"])
-+def test_load_port_rejects_a_port_out_of_range(text):
-+    with pytest.raises(ValueError):
-+        load_port(text)
 '''),
 )
 

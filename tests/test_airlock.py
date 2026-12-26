@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -16,20 +17,23 @@ from airlock import cli, evals, ledger, pipeline, repo, review, rules, sandbox
 FIX = "echo hello > greeting.txt"
 WRONG = "echo howdy > greeting.txt"
 TASK = "Fix the greeting.\n"
+TOML = 'image = "alpine:3"\nagent = "true"\ntest = "true"\n'
 needs_docker = pytest.mark.skipif(
     shutil.which("docker") is None or subprocess.run(["docker", "info"], capture_output=True).returncode != 0,
     reason="Docker is not running")
 
 
 @pytest.fixture
-def project(tmp_path):
+def project(tmp_path, key):
     """A repository whose one test fails until greeting.txt says hello."""
     root = tmp_path / "project"
     root.mkdir()
-    (root / "airlock.toml").write_text('image = "alpine:3"\nagent = "true"\ntest = "sh test.sh"\nprotected = ["test.sh"]\n')
+    (root / "airlock.toml").write_text(TOML.replace('test = "true"', 'test = "sh test.sh"') + 'protected = ["test.sh"]\n')
     (root / "greeting.txt").write_text("helo\n")
     (root / "test.sh").write_text('test "$(cat greeting.txt)" = hello\n')
     repo.git(root, "init", "-q", "-b", "main")
+    repo.git(root, "config", "gpg.format", "ssh")
+    repo.git(root, "config", "user.signingkey", str(key))
     commit(root)
     return root
 
@@ -129,7 +133,7 @@ def test_the_tests_get_no_secrets_and_no_network_whatever_the_agent_had(project,
 def test_the_tests_run_on_a_clean_copy_of_what_will_be_committed(project, key, anywhere):
     # The agent leaves a file the tests want but git ignores: it passes in the agent's copy and nowhere else.
     (project / ".gitignore").write_text("built.txt\n")
-    (project / "airlock.toml").write_text('image = "alpine:3"\nagent = "true"\ntest = "test -f built.txt"\n')
+    (project / "airlock.toml").write_text(TOML.replace('test = "true"', 'test = "test -f built.txt"'))
     commit(project)
     record = run(project, key, "touch built.txt; echo done > note.txt")
     assert record["changed"] == {"note.txt": 1} and record["reason"] == "the tests exited with 1"
@@ -159,19 +163,13 @@ def test_nothing_the_agent_wrote_runs_on_the_host(project, key, anywhere, tmp_pa
 @pytest.mark.parametrize("agent, reason", [
     ("mkdir -p sub/.git", "the agent left a git repository in sub"),
     ("mkdir -p sub/.git; chmod 311 sub", "the agent left a folder that cannot be read"),   # so it cannot be hidden
+    ("mkfifo .gitignore", "the agent left .gitignore, which is not a readable file"),      # reading it never ends
+    ("touch f; chmod 0 f", "the agent left f, which is not a readable file"),
 ])
-def test_a_repository_the_agent_made_is_refused(project, key, anywhere, agent, reason):
-    # Git would read its settings, which can name commands to run, and would leave its files out of the change.
+def test_what_git_cannot_safely_read_is_refused(project, key, anywhere, agent, reason):
+    # Git would obey the settings of a repository in here, which can name commands to run, and leave out its files.
     record = run(project, key, f"{FIX}; {agent}")
     assert (record["stage"], record["reason"]) == ("agent", reason)
-
-
-@pytest.mark.parametrize("agent, verdict", [(FIX, "accepted"), (WRONG, "rejected")])
-def test_the_same_tree_is_not_tested_twice(project, key, host, agent, verdict):
-    first, second = run(project, key, agent), run(project, key, agent)
-    assert (first["tests"]["cached"], second["tests"]["cached"]) == (False, True)
-    assert first["verdict"] == second["verdict"] == verdict
-    assert [command for command, *_ in host] == [agent, "sh test.sh", agent]
 
 
 def test_a_reviewer_can_block_a_passing_change_but_never_rescue_a_failing_one(project, key, host):
@@ -197,14 +195,18 @@ def test_the_reviewer_gets_the_real_diff_whatever_the_encoding_or_git_settings(p
 
 # --- The rules ---------------------------------------------------------------
 
-def test_rules_come_from_the_base_commit_not_the_working_tree(project, key, host):
-    (project / "airlock.toml").write_text('image = "alpine:3"\nagent = "true"\ntest = "true"\n')   # an uncommitted loosening
+def test_rules_come_from_the_commit_not_the_working_tree(project, key, host):
+    (project / "airlock.toml").write_text(TOML)   # an uncommitted loosening
     assert run(project, key, WRONG)["stage"] == "tests"
+    (project / ".gitignore").write_text("airlock.toml\n")
+    repo.git(project, "rm", "-q", "--cached", "airlock.toml")
+    commit(project)
+    with pytest.raises(RuntimeError, match="airlock.toml is not in the current commit: commit it first"):
+        run(project, key, FIX)
 
 
 def test_rules_protect_paths_and_limit_binary_files_and_size():
-    config = rules.load('image = "alpine:3"\nagent = "true"\ntest = "true"\nprotected = [".github/*", "*.lock"]\nbinary = ["*.png"]\n'
-                        'max_changed_lines = 10\n')
+    config = rules.load(TOML + 'protected = [".github/*", "*.lock"]\nbinary = ["*.png"]\nmax_changed_lines = 10\n')
     assert rules.violations(config, {"src/a.py": 10, "logo.png": None}) == []
     assert rules.violations(config, {".github/workflows/ci.yml": 5, "uv.lock": 6, "src/a.py": None}) == [
         ".github/workflows/ci.yml is protected", "uv.lock is protected", "src/a.py is binary",
@@ -217,16 +219,23 @@ def test_a_null_byte_does_not_hide_a_large_change(project, key, host):
     assert record["reason"] == "extra.sh is binary"
 
 
+def test_two_files_whose_names_are_not_text_stay_apart(project):
+    # If they shared a name in the record, a small text file could hide a large binary one from the rules.
+    blob = repo.git(project, "rev-parse", "HEAD:greeting.txt").strip().encode()
+    names = b"".join(b"100644 blob " + blob + b"\t" + byte + b"\n" for byte in (b"\375", b"\377"))
+    tree = subprocess.run(["git", "mktree"], cwd=project, input=names, capture_output=True, check=True).stdout.decode()
+    assert len(repo.changed(project, repo.resolve(project, "HEAD", "tree"), tree.strip())) == 5   # and the other three gone
+
+
 @pytest.mark.parametrize("text, message", [
     ("image = ", "airlock.toml: Invalid value"),
     ('image = "alpine:3"', "airlock.toml needs an image, an agent command and a test command"),
-    ('image = "alpine:3"\nagent = "true"\ntest = "true"\nprotcted = []', "airlock.toml: there is no setting called protcted"),
-    ('image = "alpine:3"\nagent = "true"\ntets = "true"', "airlock.toml: there is no setting called tets"),
-    ('image = "alpine:3"\nagent = "true"\ntest = "true"\nprotected = "test.sh"', "airlock.toml: protected cannot be 'test.sh'"),
-    ('image = "alpine:3"\nagent = "true"\ntest = "true"\ntimeout = "10m"', "airlock.toml: timeout cannot be '10m'"),
+    ('image = "alpine:3"\ntets = "true"', "airlock.toml: there is no setting called tets"),
+    (TOML + 'protected = "test.sh"', "airlock.toml: protected cannot be 'test.sh'"),
+    (TOML + 'timeout = "10m"', "airlock.toml: timeout cannot be '10m'"),
     # A downloaded repository must not be able to ask for these.
-    ('image = "alpine:3"\nagent = "true"\ntest = "true"\nsecret = ["MODEL_KEY"]', "airlock.toml: there is no setting called secret"),
-    ('image = "alpine:3"\nagent = "true"\ntest = "true"\nnetwork = "bridge"', "airlock.toml: there is no setting called network"),
+    (TOML + 'secret = ["MODEL_KEY"]', "airlock.toml: there is no setting called secret"),
+    (TOML + 'network = "bridge"', "airlock.toml: there is no setting called network"),
 ])
 def test_a_mistake_in_the_rules_is_named(text, message):
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -253,7 +262,12 @@ def test_the_ledger_names_the_first_line_that_was_changed(tmp_path, key):
     assert broken([lines[0], lines[2]]) == "line 2: does not follow the line before it"
     assert broken([lines[1], lines[0], lines[2]]) == "line 1: does not follow the line before it"
     assert broken(["{}"]) == "line 1: not a ledger entry"
-    assert broken(lines, new_key(tmp_path / "other").with_suffix(".pub")) == "line 1: changed, or signed with another key"
+    other = new_key(tmp_path / "other")
+    assert broken(lines, other.with_suffix(".pub")) == "line 1: changed, or signed with another key"
+    path.write_text("\n".join(lines) + "\n")
+    ledger.append(path, {"id": "3"}, other)   # after changing keys, both are needed
+    (tmp_path / "both").write_text(public.read_text() + other.with_suffix(".pub").read_text())
+    assert len(ledger.verify(path, tmp_path / "both")[0]) == 4
 
 
 def test_the_ledger_survives_runs_that_end_together(tmp_path, key):
@@ -285,19 +299,32 @@ def test_what_a_command_can_do_inside_the_container(tmp_path, command, allowed):
 
 
 @needs_docker
-def test_no_container_outlives_its_run(project, key, tmp_path):
-    waiting = f"echo waiting; sleep 60 # {uuid.uuid4()}"
+@pytest.mark.parametrize("command, exit, output", [
+    ("echo waiting; sleep 60", None, "waiting\n"),            # the time limit
+    ("echo not docker; exit 125", 125, "not docker\n"),       # docker's own code for a failure to start
+])
+def test_how_a_command_ended_is_told_apart_from_docker_failing(tmp_path, command, exit, output):
+    done = sandbox.run("alpine:3", command, tmp_path, timeout=3)
+    assert (done.exit, done.output) == (exit, output)
+
+
+@needs_docker
+def test_endless_output_does_not_fill_the_host(tmp_path):
+    done = sandbox.run("alpine:3", "yes | head -c 20000000; echo end", tmp_path, timeout=30)
+    assert len(done.output) < 5_000_000 and done.output.endswith("end\n")
+
+
+@needs_docker
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
+def test_no_container_outlives_its_run(project, tmp_path, stop):
+    waiting = f"sleep 60 # {uuid.uuid4()}"
     running = lambda: waiting in subprocess.run(["docker", "ps", "--no-trunc"], capture_output=True, text=True).stdout
-    done = sandbox.run("alpine:3", waiting, tmp_path, timeout=2)
-    assert (done.exit, done.output) == (None, "waiting\n") and not running()
     (tmp_path / "task.md").write_text(TASK)
-    repo.git(project, "config", "gpg.format", "ssh")
-    repo.git(project, "config", "user.signingkey", str(key))
     airlock = subprocess.Popen([Path(sys.executable).with_name("airlock"), "run", tmp_path / "task.md",
                                 "--agent", waiting], cwd=project, stdout=subprocess.PIPE, text=True)
     while not running():
         assert airlock.poll() is None
-    airlock.terminate()
+    airlock.send_signal(stop)
     assert json.loads(airlock.communicate(timeout=30)[0]) == {"error": "interrupted"} and airlock.returncode == 2
     assert not running()
 
@@ -305,15 +332,13 @@ def test_no_container_outlives_its_run(project, key, tmp_path):
 # --- The command line --------------------------------------------------------
 
 @pytest.fixture
-def airlock(project, key, host, monkeypatch, capsys):
+def airlock(project, host, monkeypatch, capsys):
     """The command, in a project whose agent and signing key are set. Returns its exit code and JSON, or its text."""
     monkeypatch.setenv("HOME", str(project.parent))                              # none of the developer's own keys
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(project.parent / "gitconfig"))   # or git settings
     toml = project / "airlock.toml"
     toml.write_text(toml.read_text().replace('"true"', f'"{FIX}"'))
     commit(project)
-    repo.git(project, "config", "gpg.format", "ssh")
-    repo.git(project, "config", "user.signingkey", str(key))
     (project.parent / "task.md").write_text(TASK)
     monkeypatch.chdir(project)
 
@@ -376,13 +401,6 @@ def test_a_mistake_gets_one_clear_line_before_anything_starts(airlock, host, arg
     assert airlock(*args) == (2, {"error": message}) and host == []
 
 
-def test_the_rules_must_be_committed(airlock, project):
-    repo.git(project, "rm", "-q", "--cached", "airlock.toml")
-    (project / ".gitignore").write_text("airlock.toml\n")   # still in the folder, no longer in the commit
-    commit(project)
-    assert airlock("run", "../task.md") == (2, {"error": "airlock.toml is not in the current commit: commit it first"})
-
-
 def test_a_person_at_a_terminal_sees_each_stage_and_what_to_do_next(airlock, project, monkeypatch):
     monkeypatch.setattr(time, "monotonic", lambda: 0)
 
@@ -433,7 +451,7 @@ def test_stats_summarise_where_runs_stopped(airlock):
         airlock("run", "../task.md", "--agent", agent)
     assert airlock("stats") == (0, {
         "runs": 5, "accepted": 2, "stopped_at": {"agent": 1, "rules": 1, "tests": 1},
-        "tests": {"needed": 3, "from_cache": 1}, "median_seconds": {"agent": 0.1, "tests": 0.1}})
+        "median_seconds": {"agent": 0.1, "tests": 0.1}})
 
 
 # --- The reviewer and its evals ----------------------------------------------
@@ -447,15 +465,15 @@ def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
 
     findings = [review.Finding(severity="blocking", path="a.py", summary="drops the check")]
     response = SimpleNamespace(stop_reason="end_turn", parsed_output=review.Review(findings=findings))
-    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
+    client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None),
+                             beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
     monkeypatch.setattr(review, "Anthropic", lambda: client)
-    assert review.claude("some-model")("Do the task.", "+a line") == [
+    assert review.claude()("Do the task.", "+a line") == [
         {"severity": "blocking", "path": "a.py", "summary": "drops the check"}]
-    assert sent["model"] == "some-model"
     assert "Do the task." in sent["messages"][0]["content"] and "+a line" in sent["messages"][0]["content"]
     response.stop_reason = "refusal"
     with pytest.raises(RuntimeError, match="stopped early: refusal"):
-        review.claude("some-model")("Do the task.", "+a line")
+        review.claude()("Do the task.", "+a line")
 
 
 def test_the_eval_scores_caught_defects_and_false_alarms():

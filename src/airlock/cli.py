@@ -13,16 +13,11 @@ from typing import Any
 
 from . import evals, ledger, pipeline, repo
 
-MODEL = "claude-opus-5-6"
 Result = tuple[int, dict[str, Any]]  # exit code and what to print
 
 
 def _root() -> Path:
     return Path(repo.git(Path(), "rev-parse", "--show-toplevel").strip())
-
-
-def _ledger(root: Path) -> Path:
-    return repo.state_dir(root) / "ledger.jsonl"
 
 
 def _key(root: Path) -> Path:
@@ -35,9 +30,9 @@ def _key(root: Path) -> Path:
     return path
 
 
-def _reviewer(model: str) -> pipeline.Reviewer:
+def _reviewer() -> pipeline.Reviewer:
     from . import review  # slow to import, and most commands do without it
-    return review.claude(model)
+    return review.claude()
 
 
 class _Screen:
@@ -64,7 +59,7 @@ def _run(args: argparse.Namespace) -> Result:
     try:
         record, output = pipeline.run(
             root, Path(args.task).read_text(), args.agent, key=_key(root), network=network, secrets=secrets,
-            reviewer=_reviewer(args.model) if args.review else None,
+            reviewer=_reviewer() if args.review else None,
             begin=(lambda stage: None) if args.json else screen.begin)
     except BaseException:
         screen.end(" ")  # neither a tick nor a cross: the stage gave no verdict
@@ -77,7 +72,7 @@ def _run(args: argparse.Namespace) -> Result:
 def _verify(args: argparse.Namespace) -> Result:
     root = _root()
     signer = Path(args.signer) if args.signer else _key(root)
-    records, latest = ledger.verify(_ledger(root), signer if signer.suffix == ".pub" else Path(f"{signer}.pub"))
+    records, latest = ledger.verify(pipeline.ledger_path(root), signer if signer.suffix == ".pub" else Path(f"{signer}.pub"))
     if args.latest not in (None, latest):
         raise ValueError("the newest line is not the expected one")
     result = {"records": len(records), "latest": latest}
@@ -89,22 +84,20 @@ def _verify(args: argparse.Namespace) -> Result:
 
 
 def _stats(args: argparse.Namespace) -> Result:
-    records = ledger.read(_ledger(_root()))
+    records = ledger.read(pipeline.ledger_path(_root()))
     stopped = Counter(record["stage"] for record in records if record["verdict"] == "rejected")
-    tested = [record["tests"] for record in records if "tests" in record]
-    seconds = {stage: [record["seconds"][stage] for record in records if stage in record["seconds"]]
+    seconds = {stage: [record[stage]["seconds"] for record in records if "seconds" in record.get(stage, {})]
                for stage in ("agent", "tests", "review")}
     return 0, {
         "runs": len(records),
         "accepted": len(records) - stopped.total(),
         "stopped_at": stopped,
-        "tests": {"needed": len(tested), "from_cache": sum(tests["cached"] for tests in tested)},
-        "median_seconds": {stage: median(values) for stage, values in seconds.items() if values},
+        "median_seconds": {stage: round(median(values), 2) for stage, values in seconds.items() if values},
     }
 
 
 def _eval(args: argparse.Namespace) -> Result:
-    report = evals.run(_reviewer(args.model))
+    report = evals.run(_reviewer())
     return int(report["passed"] != report["cases"]), report
 
 
@@ -117,11 +110,10 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("task", help="file holding the task; the agent reads it from $AIRLOCK_TASK")
     run.add_argument("--agent", help="command that makes the change, instead of `agent` in airlock.toml")
     run.add_argument("--review", action="store_true", help="have Claude review a change that passes its tests")
-    run.add_argument("--model", default=MODEL, help="the reviewing model")
 
     verify = commands.add_parser("verify", help="check that the ledger was not tampered with")
     verify.set_defaults(handler=_verify)
-    verify.add_argument("--signer", help="SSH public key the records must be signed with; default is yours")
+    verify.add_argument("--signer", help="file of SSH public keys the records may be signed with; default is yours")
     verify.add_argument("--latest", metavar="HASH", help="fail unless this is the newest line's hash")
     verify.add_argument("--commit", help="also fail unless exactly this commit's contents were accepted")
 
@@ -130,7 +122,6 @@ def _parser() -> argparse.ArgumentParser:
 
     evaluate = commands.add_parser("eval", help="score the reviewer on planted defects and sound changes")
     evaluate.set_defaults(handler=_eval)
-    evaluate.add_argument("--model", default=MODEL)
     return parser
 
 
@@ -148,7 +139,9 @@ def _summary(result: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     args.json = args.handler is not _run or not sys.stdout.isatty()
-    signal.signal(signal.SIGTERM, signal.default_int_handler)  # clean up as after Ctrl-C
+    for stop in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(stop) is signal.SIG_DFL:  # nohup ignores one of them
+            signal.signal(stop, signal.default_int_handler)  # clean up as after Ctrl-C
     code = 2
     try:
         code, result = args.handler(args)

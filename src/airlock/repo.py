@@ -9,31 +9,18 @@ from functools import partial
 from pathlib import Path
 
 
-def git(root: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace", env=env)
+def git(root: Path, *args: str, env: Mapping[str, str] | None = None, failure: str = "") -> str:
+    """What the command prints. If it fails, the error says `failure`, or else what git said."""
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="surrogateescape",
+                          env=env)
     if done.returncode:
-        raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
+        raise RuntimeError(failure or done.stderr.strip() or f"git {args[0]} failed")
     return done.stdout
-
-
-def state_dir(root: Path) -> Path:
-    """Where the ledger and the test cache live: in the git directory, which every worktree shares."""
-    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "airlock")
 
 
 def resolve(root: Path, name: str, kind: str) -> str:
     """The hash of the commit called `name`, or of its tree."""
-    try:
-        return git(root, "rev-parse", "--verify", "--quiet", f"{name}^{{{kind}}}").strip()
-    except RuntimeError:
-        raise ValueError(f"no such commit: {name}") from None
-
-
-def read(root: Path, commit: str, path: str) -> str:
-    try:
-        return git(root, "show", f"{commit}:{path}")
-    except RuntimeError:
-        raise ValueError(f"{path} is not in the current commit: commit it first") from None
+    return git(root, "rev-parse", "--verify", f"{name}^{{{kind}}}", failure=f"no such commit: {name}").strip()
 
 
 def setting(root: Path, *query: str) -> list[str]:
@@ -89,7 +76,7 @@ def changed(root: Path, base: str, tree: str) -> dict[str, int | None]:
 
 def diff(root: Path, base: str, tree: str) -> str:
     with _isolated(root) as isolated:
-        return isolated("diff", "--no-renames", base, tree)
+        return isolated("diff", "--no-renames", base, tree).encode(errors="surrogateescape").decode(errors="replace")
 
 
 def commit(root: Path, tree: str, parent: str, message: str) -> str:
