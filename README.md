@@ -15,13 +15,13 @@ A [script](docs/demo.tape) stands in for the coding agent in this recording.
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/), git, a running Docker, and an SSH key to sign the record of each run: `~/.ssh/id_ed25519`, or the key file git signs your commits with.
+On macOS or Linux, you need [uv](https://docs.astral.sh/uv/), git, a running Docker, and an SSH key to sign the record of each run: `~/.ssh/id_ed25519`, or the key file git signs your commits with.
 
 ```
 uv tool install git+https://github.com/EricBriscoe/agent-airlock
 ```
 
-Build an image that holds your agent and whatever your tests need, since the tests run without a network. Your files are mounted at `/work`, which hides whatever the image has there, so put dependencies elsewhere: Node also looks in `/node_modules`. For Claude Code and a Node project with no dependencies:
+Build an image that holds your agent and whatever your tests need, since the tests run without a network. Install it all for every user, not just root. Your files are mounted at `/work`, which hides whatever the image has there, so put dependencies elsewhere: Node also looks in `/node_modules`. For Claude Code and a Node project with no dependencies:
 
 ```
 docker build -t my-agent - <<'END'
@@ -36,7 +36,7 @@ Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`:
 image = "my-agent"
 agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
 test = "node --test"
-protected = ["test", ".github"]        # files and folders the agent may not change
+protected = ["test*", ".github"]       # files and folders the agent may not change
 
 # Optional, with their defaults:
 max_changed_lines = 400                # added plus removed
@@ -44,7 +44,7 @@ timeout = 600                          # seconds for the agent, and again for th
 binary = []                            # binary files it may change, such as "*.png"
 ```
 
-The agent has no network and none of your environment variables until you allow them:
+The agent has no network and none of your environment variables until you allow them. Claude Code needs both:
 
 ```
 git config airlock.network bridge
