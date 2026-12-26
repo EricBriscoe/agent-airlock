@@ -232,10 +232,10 @@ def test_a_folder_is_protected_however_it_is_written(pattern):
     assert rules.violations(config, changed) == ["tests/a.py is protected", "Tests/unit/b.py is protected"]
 
 
-@pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*", "app/[id]/page\u0301.js"])
+@pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*", "app/[id]/\u03aa\u0301.js"])
 def test_the_whole_repository_and_names_with_brackets_or_accents_can_be_protected(pattern):
     config = rules.load(TOML + f'protected = ["{pattern}"]\n')
-    assert rules.violations(config, {"app/[id]/pag\u00e9.js": 1}) == ["app/[id]/pag\u00e9.js is protected"]
+    assert rules.violations(config, {"app/[id]/\u0390.js": 1}) == ["app/[id]/\u0390.js is protected"]
 
 
 def test_a_link_cannot_put_one_file_in_the_place_of_another(project, key, host):
