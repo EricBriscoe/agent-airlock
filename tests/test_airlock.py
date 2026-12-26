@@ -239,14 +239,12 @@ def test_the_whole_repository_and_names_with_brackets_can_be_protected(pattern):
     assert rules.violations(config, {"app/[id]/page.js": 1}) == ["app/[id]/page.js is protected"]
 
 
-def test_a_link_cannot_put_a_protected_file_in_place(project, key, host):
-    (project / "airlock.toml").write_text(TOML + 'protected = ["config/live/key.yml"]\n')
+def test_a_link_cannot_put_one_file_in_the_place_of_another(project, key, host):
+    (project / "kept").symlink_to("greeting.txt")
     commit(project)
-    for agent, link in (("mkdir c; ln -s c config", "config"), ("mkdir c config; ln -s ../c config/live", "config/live")):
-        record = run(project, key, f"{agent}; echo x > c/key.yml")
-        assert record["reason"] == f"{link} is a link where a protected folder belongs"
-    assert run(project, key, "ln -s greeting.txt other")["verdict"] == "accepted"
-    assert rules.violations(rules.load(TOML + 'protected = ["*/key.yml"]'), {"notes.txt": 1}) == []   # not a link
+    assert run(project, key, "mkdir c; echo x > c/key.yml; ln -s c config")["reason"] == "config is a link"
+    assert run(project, key, f"{FIX}; ln -sf airlock.toml kept")["reason"] == "kept is a link"
+    assert run(project, key, FIX)["verdict"] == "accepted"
 
 
 def test_files_with_odd_names_stay_apart(project):
@@ -520,14 +518,13 @@ def test_stats_summarise_where_runs_stopped(airlock):
 
 def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
     sent = {}
-    findings = [review.Finding(severity="blocking", path="a.py", summary="drops the check")]
+    findings = [{"severity": "blocking", "path": "a.py", "summary": "drops the check"}]
     response = SimpleNamespace(stop_reason="end_turn", parsed_output=review.Review(findings=findings))
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None),
                              beta=SimpleNamespace(messages=SimpleNamespace(
                                  parse=lambda **request: sent.update(request) or response)))
     monkeypatch.setattr(review, "Anthropic", lambda: client)
-    assert review.claude()("Do the task.", "+a line") == [
-        {"severity": "blocking", "path": "a.py", "summary": "drops the check"}]
+    assert review.claude()("Do the task.", "+a line") == findings
     assert "Do the task." in sent["messages"][0]["content"] and "+a line" in sent["messages"][0]["content"]
     response.stop_reason = "refusal"
     with pytest.raises(RuntimeError, match="stopped early: refusal"):
