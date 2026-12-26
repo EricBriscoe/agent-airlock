@@ -9,6 +9,7 @@ from fnmatch import fnmatchcase
 class Config:
     image: str                       # container image for the agent and the tests
     test: str                        # command that must exit 0
+    agent: str = ""                  # command that makes the change, unless the run names another
     protected: tuple[str, ...] = ()  # shell-style patterns for paths an agent may not change
     binary: tuple[str, ...] = ()     # patterns for paths that may change as binary files, unseen by the size limit and reviewer
     max_changed_lines: int = 400
@@ -20,8 +21,8 @@ def load(text: str | None) -> Config:
         raise ValueError("no airlock.toml at the base commit")
     values = tomllib.loads(text)
     if not {"image", "test"} <= values.keys() or values.keys() - {field.name for field in fields(Config)}:
-        raise ValueError("airlock.toml needs an image and a test command, and may set protected, binary, "
-                         "max_changed_lines and timeout")
+        raise ValueError("airlock.toml needs an image and a test command, and may set agent, protected, "
+                         "binary, max_changed_lines and timeout")
     for patterns in ("protected", "binary"):
         values[patterns] = tuple(values.get(patterns, ()))
     return Config(**values)

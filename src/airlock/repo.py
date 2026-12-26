@@ -22,6 +22,14 @@ def read(root: Path, commit: str, path: str) -> str | None:
         return None
 
 
+def setting(root: Path, name: str, *options: str) -> list[str]:
+    """Every value git's configuration has for a name."""
+    try:
+        return git(root, "config", *options, "--get-all", name).splitlines()
+    except RuntimeError:
+        return []
+
+
 def export(root: Path, tree: str, into: Path) -> None:
     """Write a tree's files into a new directory, with no repository beside them."""
     with tempfile.TemporaryDirectory() as scratch:

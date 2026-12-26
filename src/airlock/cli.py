@@ -1,12 +1,14 @@
-"""The `airlock` command. Every subcommand prints one JSON object."""
+"""The `airlock` command. Every subcommand prints one JSON object, except `run`, which talks to a person at a terminal."""
 
 import argparse
 import json
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from statistics import median
+from textwrap import indent
 from typing import Any
 
 from . import ledger, pipeline, repo
@@ -20,23 +22,71 @@ def _state(args: argparse.Namespace) -> Path:
     return Path(args.state) if args.state else Path(common, "airlock")
 
 
+def _key(root: Path, flag: str) -> Path:
+    """The SSH key git signs commits with, or else the usual one."""
+    signing = repo.setting(root, "user.signingkey", "--type=path") if repo.setting(root, "gpg.format")[-1:] == ["ssh"] else []
+    path = Path(signing[-1]) if signing else Path.home() / ".ssh" / "id_ed25519"
+    if not path.is_file():
+        raise ValueError(f"no SSH key at {path}: make one with ssh-keygen -t ed25519, or pass {flag}")
+    return path
+
+
+class _Screen:
+    """Shows a person each stage while it runs and then how it ended."""
+
+    stage = ""
+
+    def begin(self, stage: str) -> None:
+        self.end(True)
+        self.stage, self.started = stage, time.monotonic()
+        print(f"  {stage}", end="", flush=True)
+
+    def end(self, passed: bool) -> None:
+        if self.stage:
+            mark = "\033[32m✓\033[0m" if passed else "\033[31m✗\033[0m"
+            print(f"\r{mark} {self.stage:<8}{time.monotonic() - self.started:.1f}s")
+
+
+def _summary(record: dict[str, Any]) -> str:
+    if record["verdict"] == "accepted":
+        return f"\nAccepted. To merge it:\n\n  git merge refs/airlock/{record['task']}"
+    text = f"\nRejected: {record['reason']}"
+    if record["stage"] == "tests" and record["tests"]["output_tail"].strip():
+        text += "\n\n" + indent(record["tests"]["output_tail"].rstrip(), "  ")
+    # The agent chose these words, so it must not be able to steer the terminal with them.
+    return "".join(char if char.isprintable() or char in "\n\t" else "?" for char in text)
+
+
 def _reviewer(model: str) -> pipeline.Reviewer:
     from . import review  # needs the optional `claude` extra
     return review.claude(model)
 
 
 def _run(args: argparse.Namespace) -> Result:
-    record = pipeline.run(
-        Path(args.repo), Path(args.task).read_text(), args.agent, key=Path(args.key), state=_state(args),
-        base=args.base, agent_id=args.agent_id, network=args.network, secrets=args.secret,
-        reviewer=_reviewer(args.model) if args.review else None)
-    return int(record["verdict"] != "accepted"), record
+    root, screen = Path(args.repo), _Screen()
+    # Only this clone's own settings count: a file in the repository, or a global setting, could hand your
+    # credentials to the code of any repository you happen to run.
+    network = args.network or (repo.setting(root, "airlock.network", "--local") or ["none"])[-1]
+    secrets = args.secret or repo.setting(root, "airlock.secret", "--local")
+    try:
+        record = pipeline.run(
+            root, Path(args.task).read_text(), args.agent, key=Path(args.key) if args.key else _key(root, "--key"),
+            state=_state(args), base=args.base, agent_id=args.agent_id, network=network, secrets=secrets,
+            reviewer=_reviewer(args.model) if args.review else None, begin=(lambda stage: None) if args.json else screen.begin)
+    except Exception:
+        if screen.stage:
+            print()  # neither a tick nor a cross: this was not the stage's verdict
+        raise
+    accepted = record["verdict"] == "accepted"
+    screen.end(accepted)
+    return int(not accepted), record
 
 
 def _verify(args: argparse.Namespace) -> Result:
     path = _state(args) / "ledger.jsonl"
     latest = ledger.latest(path) if args.latest is None else args.latest
-    records = ledger.verify(path, Path(args.signer), latest)
+    key = Path(args.signer) if args.signer else _key(Path(args.repo), "--signer")
+    records = ledger.verify(path, key if key.suffix == ".pub" else Path(f"{key}.pub"), latest)
     result = {"records": len(records), "latest": latest}
     if not args.commit:
         return 0, result
@@ -73,26 +123,31 @@ def _parser() -> argparse.ArgumentParser:
     def command(name: str, handler: Callable[[argparse.Namespace], Result], help: str,
                 repository: bool = True) -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=help, description=help)
-        sub.set_defaults(handler=handler)
+        sub.set_defaults(handler=handler, json=True)
         if repository:
             sub.add_argument("--repo", default=".", help="the repository; default is the current directory")
             sub.add_argument("--state", help="folder for the ledger and test cache; default is inside the git directory")
         return sub
 
     sub = command("run", _run, "Run an agent on one task and judge what it changed")
-    sub.add_argument("--task", required=True, help="file holding the task; the agent reads it from $AIRLOCK_TASK")
-    sub.add_argument("--agent", required=True, help="shell command that makes the change, run in the container at /work")
-    sub.add_argument("--key", required=True, help="SSH private key that signs the record")
+    sub.add_argument("task", help="file holding the task; the agent reads it from $AIRLOCK_TASK")
+    sub.add_argument("--agent", help="shell command that makes the change, run in the container at /work; "
+                                     "default is `agent` in airlock.toml")
+    sub.add_argument("--key", help="SSH private key that signs the record; default is git's SSH signing key, "
+                                   "then ~/.ssh/id_ed25519")
+    sub.add_argument("--json", action="store_true", default=False, help="print the whole record even at a terminal")
     sub.add_argument("--base", default="HEAD", help="commit the agent starts from")
     sub.add_argument("--agent-id", default="unnamed", help="who the agent is, for the record: a model and version")
-    sub.add_argument("--network", default="none", help="Docker network for the agent; the tests never get one")
+    sub.add_argument("--network", help="Docker network for the agent, never the tests; default is this clone's git setting "
+                                       "airlock.network, then none")
     sub.add_argument("--secret", action="append", default=[], metavar="NAME",
-                     help="environment variable to pass to the agent; repeatable")
+                     help="environment variable to pass to the agent; repeatable; default is this clone's git setting "
+                          "airlock.secret")
     sub.add_argument("--review", action="store_true", help="have Claude review a change that passes its tests")
     sub.add_argument("--model", default="claude-opus-5-6", help="the reviewing model")
 
     sub = command("verify", _verify, "Check the ledger, and optionally that a commit's contents were accepted")
-    sub.add_argument("--signer", required=True, help="SSH public key the records must be signed with")
+    sub.add_argument("--signer", help="SSH public key the records must be signed with; default is the one `run` signs with")
     sub.add_argument("--latest", metavar="HASH",
                      help="fail unless this is the newest line's hash, as an earlier verify printed it")
     sub.add_argument("--commit", help="also find the accepted record for this commit's tree")
@@ -106,13 +161,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    args.json = args.json or not sys.stdout.isatty()
     handler: Callable[[argparse.Namespace], Result] = args.handler
     try:
         code, result = handler(args)
     except Exception as error:  # git, docker, ssh-keygen and the model client each fail in their own way
-        print(json.dumps({"error": str(error)}))
+        print(json.dumps({"error": str(error)}) if args.json else f"airlock failed: {error}")
         return 2
-    print(json.dumps(result, indent=1))
+    print(json.dumps(result, indent=1) if args.json else _summary(result))
     return code
 
 

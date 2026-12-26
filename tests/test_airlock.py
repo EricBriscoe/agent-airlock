@@ -1,6 +1,8 @@
 import json
+import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -280,7 +282,10 @@ def test_a_command_past_its_time_limit_is_killed(tmp_path):
 def airlock(project, key, monkeypatch, capsys):
     """Run the command against the project with the host runner, and return its exit code and JSON."""
     from airlock import cli
-    monkeypatch.setattr(sandbox, "Docker", Local)
+    box = Local()
+    monkeypatch.setattr(sandbox, "Docker", lambda: box)
+    monkeypatch.setenv("HOME", str(project.parent))                                # none of the developer's own keys
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(project.parent / "gitconfig"))     # or git settings
     task = project.parent / "task.md"
     task.write_text("Fix the greeting.\n")
 
@@ -288,8 +293,14 @@ def airlock(project, key, monkeypatch, capsys):
         code = cli.main([*args, "--repo", str(project)])
         return code, json.loads(capsys.readouterr().out)
 
-    call.run = lambda agent, *more: call("run", "--task", str(task), "--agent", agent, "--key", str(key), *more)
-    call.signer = str(key.with_suffix(".pub"))
+    def terminal(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(sys.stdout, "isatty", lambda: True)
+            code = cli.main([*args, "--repo", str(project)])
+        return code, capsys.readouterr().out
+
+    call.run = lambda agent, *more: call("run", str(task), "--agent", agent, "--key", str(key), *more)
+    call.task, call.signer, call.box, call.terminal = str(task), str(key.with_suffix(".pub")), box, terminal
     return call
 
 
@@ -300,6 +311,102 @@ def test_run_exits_zero_only_for_an_accepted_change(airlock):
     assert code == 1 and record["reason"] == "the tests exited with 1"
     code, failure = airlock.run(FIX, "--base", "no-such-branch")
     assert code == 2 and "error" in failure
+
+
+@pytest.fixture
+def settled(airlock, project, key):
+    """The command, in a project whose agent and signing key are already set."""
+    with (project / "airlock.toml").open("a") as file:
+        file.write(f"agent = '{FIX}'\n")
+    commit(project)
+    repo.git(project, "config", "gpg.format", "ssh")
+    repo.git(project, "config", "user.signingkey", str(key))
+    return airlock
+
+
+def test_run_needs_only_the_task_once_the_agent_and_key_are_set(settled):
+    code, record = settled("run", settled.task)
+    assert code == 0 and record["changed"] == ["greeting.txt"]
+    assert settled.box.settings[0] == ({"AIRLOCK_TASK": "Fix the greeting.\n"}, "none")
+    assert settled("verify")[1]["records"] == 1
+    assert settled("run", settled.task, "--agent", "exit 3")[1]["reason"] == "the agent exited with 3"
+
+
+def test_network_and_secrets_come_from_this_clone_never_from_a_file_that_travels(settled, project, monkeypatch):
+    monkeypatch.setenv("MODEL_KEY", "hello")
+    monkeypatch.setenv("OTHER_KEY", "unwanted")
+    repo.git(project, "config", "--global", "airlock.secret", "OTHER_KEY")
+    repo.git(project, "config", "--global", "airlock.network", "host")
+    settled("run", settled.task)
+    assert settled.box.settings[0] == ({"AIRLOCK_TASK": "Fix the greeting.\n"}, "none")
+    repo.git(project, "config", "airlock.secret", "MODEL_KEY")
+    repo.git(project, "config", "airlock.network", "bridge")
+    _, record = settled("run", settled.task)
+    assert (record["agent"]["secrets"], record["agent"]["network"]) == (["MODEL_KEY"], "bridge")
+    _, record = settled("run", settled.task, "--secret", "OTHER_KEY", "--network", "agents")
+    assert (record["agent"]["secrets"], record["agent"]["network"]) == (["OTHER_KEY"], "agents")
+    for line in ('secrets = ["MODEL_KEY"]\n', 'network = "bridge"\n'):
+        with pytest.raises(ValueError, match="airlock.toml"):
+            policy.load(f'image = "alpine:3"\ntest = "true"\n{line}')
+
+
+def test_the_key_falls_back_to_the_usual_ssh_key(airlock, project, key):
+    # A signing key for GPG is not one ssh-keygen can use.
+    repo.git(project, "config", "user.signingkey", "0123ABCD")
+    code, failure = airlock("run", airlock.task, "--agent", FIX)
+    assert code == 2 and "id_ed25519" in failure["error"] and airlock.box.commands == []
+    home = project.parent / ".ssh"
+    home.mkdir()
+    for suffix in ("", ".pub"):
+        shutil.copy(f"{key}{suffix}", home / f"id_ed25519{suffix}")
+    assert airlock("run", airlock.task, "--agent", FIX)[0] == 0
+    assert airlock("verify")[0] == 0
+
+
+def test_a_public_key_path_signs_and_verifies_too(settled, project):
+    repo.git(project, "config", "user.signingkey", settled.signer)
+    assert settled("run", settled.task)[0] == 0
+    assert settled("verify")[0] == 0
+
+
+def test_run_without_an_agent_says_where_to_name_one(airlock, key):
+    code, failure = airlock("run", airlock.task, "--key", str(key))
+    assert code == 2 and failure == {"error": "no agent: set one in airlock.toml or pass --agent"}
+
+
+def test_a_person_at_a_terminal_sees_each_stage_and_what_to_do_next(settled, project):
+    def lines(output):
+        plain = re.sub(r"\x1b\[\d*m", "", output)
+        return re.sub(r"\d+\.\ds", "0s", "\n".join(line.split("\r")[-1] for line in plain.rstrip().split("\n")))
+
+    code, output = settled.terminal("run", settled.task)
+    ref = repo.git(project, "for-each-ref", "--format=%(refname)", "refs/airlock").strip()
+    assert code == 0 and lines(output) == f"✓ agent   0s\n✓ policy  0s\n✓ tests   0s\n\nAccepted. To merge it:\n\n  git merge {ref}"
+    code, output = settled.terminal("run", settled.task, "--agent", "echo true > test.sh")
+    assert code == 1 and lines(output) == "✓ agent   0s\n✗ policy  0s\n\nRejected: test.sh is protected"
+    code, output = settled.terminal("run", settled.task, "--agent", "echo howdy > greeting.txt")
+    assert code == 1 and lines(output).endswith("✗ tests   0s\n\nRejected: the tests exited with 1")
+    code, output = settled.terminal("run", settled.task, "--base", "no-such-branch")
+    assert code == 2 and output.startswith("airlock failed: ")
+    # Every stage passed and the signature did not, so no stage gets a cross and nothing is offered for merging.
+    code, output = settled.terminal("run", settled.task, "--key", str(project / "greeting.txt"))
+    assert code == 2 and "✗" not in output and "git merge" not in output and "\nairlock failed: could not sign" in output
+    code, output = settled.terminal("run", settled.task, "--json")
+    assert code == 0 and json.loads(output)["verdict"] == "accepted"
+
+
+def test_a_person_sees_what_the_failing_tests_printed(settled, project):
+    (project / "airlock.toml").write_text('image = "alpine:3"\ntest = "echo wrong word; exit 1"\n')
+    commit(project)
+    _, output = settled.terminal("run", settled.task, "--agent", FIX)
+    assert output.endswith("Rejected: the tests exited with 1\n\n  wrong word\n")
+
+
+def test_what_the_agent_wrote_cannot_steer_the_terminal(settled, project):
+    (project / "airlock.toml").write_text('image = "alpine:3"\ntest = "cat greeting.txt; exit 1"\n')
+    commit(project)
+    _, output = settled.terminal("run", settled.task, "--agent", "printf 'bad\\033[2J\\rAccepted' > greeting.txt")
+    assert output.endswith("\n\n  bad?[2J\n  Accepted\n")
 
 
 def test_verify_finds_the_record_behind_a_commit(airlock, project):

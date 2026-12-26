@@ -25,12 +25,13 @@ def _ended(what: str, done: sandbox.Run) -> str:
     return f"{what} ran past the time limit" if done.exit is None else f"{what} exited with {done.exit}"
 
 
-def run(root: Path, brief: str, agent: str, *, key: Path, state: Path, base: str = "HEAD", agent_id: str = "unnamed",
+def run(root: Path, brief: str, agent: str | None, *, key: Path, state: Path, base: str = "HEAD", agent_id: str = "unnamed",
         network: str = "none", secrets: Sequence[str] = (), reviewer: Reviewer | None = None,
-        box: sandbox.Docker | None = None) -> dict[str, Any]:
+        box: sandbox.Docker | None = None, begin: Callable[[str], None] = lambda stage: None) -> dict[str, Any]:
     """Run the `agent` command on a copy of `base`, judge what it changed, and add the signed record to the ledger.
 
     The agent reads the task from $AIRLOCK_TASK and gets the environment variables named in `secrets`.
+    Without an `agent`, the one in the base's `airlock.toml` runs. `begin` is told the name of each stage as it starts.
     An accepted change becomes a commit under refs/airlock/<task>. No branch or checkout moves.
     """
     box = box or sandbox.Docker()
@@ -39,6 +40,10 @@ def run(root: Path, brief: str, agent: str, *, key: Path, state: Path, base: str
         raise ValueError(f"{unset[0]} is not set")
     commit = repo.git(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
     config = policy.load(repo.read(root, commit, "airlock.toml"))  # the base's rules, whatever the agent writes
+    agent = agent or config.agent
+    if not agent:
+        raise ValueError("no agent: set one in airlock.toml or pass --agent")
+    begin("agent")
     record: dict[str, Any] = {
         "task": uuid.uuid4().hex[:12],
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -49,13 +54,15 @@ def run(root: Path, brief: str, agent: str, *, key: Path, state: Path, base: str
         "seconds": {},
     }
     env = {"AIRLOCK_TASK": brief} | {name: os.environ[name] for name in secrets}
-    record["stage"], record["reason"] = _judge(root, config, brief, agent, record, env, reviewer, box, state / "cache")
+    record["stage"], record["reason"] = _judge(root, config, brief, agent, record, env, reviewer, box, state / "cache",
+                                                begin)
     record["verdict"] = "accepted" if record["stage"] == "accepted" else "rejected"
     return ledger.append(state / "ledger.jsonl", record, key)
 
 
 def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: dict[str, Any], env: Mapping[str, str],
-           reviewer: Reviewer | None, box: sandbox.Docker, cache: Path) -> tuple[str, str]:
+           reviewer: Reviewer | None, box: sandbox.Docker, cache: Path,
+           begin: Callable[[str], None]) -> tuple[str, str]:
     """The stage the change stopped at and why, filling in `record` on the way."""
     base, image, seconds = record["base"], record["image"], record["seconds"]
     with tempfile.TemporaryDirectory() as scratch:
@@ -70,12 +77,14 @@ def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: di
         if not record["changed"]:
             return "agent", "the agent changed nothing"
 
+        begin("policy")
         record["changed_lines"] = repo.changed_lines(root, base, tree)
         record["policy"] = policy.violations(config, record["changed"], repo.binary(root, base, tree),
                                              record["changed_lines"])
         if record["policy"]:
             return "policy", record["policy"][0]
 
+        begin("tests")
         # The same image, command and tree give the same result, so each combination is tested once.
         saved = cache / f"{_sha(image + config.test + tree)}.json"
         if saved.exists():
@@ -94,6 +103,7 @@ def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: di
             return "tests", _ended("the tests", sandbox.Run(tests["exit"], "", 0))
 
     if reviewer:
+        begin("review")
         started = time.monotonic()
         record["review"] = reviewer(brief, repo.diff(root, base, tree))
         seconds["review"] = round(time.monotonic() - started, 2)
