@@ -39,8 +39,8 @@ def project(tmp_path, key):
     return root
 
 
-def commit(root):
-    repo.git(root, "add", "-A")
+def commit(root, what="--all"):
+    repo.git(root, "add", what)
     repo.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
              "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Change")
 
@@ -114,7 +114,7 @@ def test_a_change_is_rejected_at_the_first_gate_it_fails(project, key, anywhere,
 
 
 def test_a_change_is_not_offered_until_its_record_is_signed(project, key, host):
-    with pytest.raises(RuntimeError, match="could not sign .* ssh-keygen said: "):
+    with pytest.raises(RuntimeError, match=r"ssh-add .*greeting\.txt first\. ssh-keygen said: "):
         run(project, project / "greeting.txt", FIX)
     assert host == []   # a key that cannot sign is found before the agent has cost anything
     with pytest.raises(RuntimeError, match="could not sign"):
@@ -242,8 +242,9 @@ def test_the_whole_repository_and_names_with_brackets_can_be_protected(pattern):
 def test_a_link_cannot_put_one_file_in_the_place_of_another(project, key, host):
     (project / "kept").symlink_to("greeting.txt")
     commit(project)
-    assert run(project, key, "mkdir c; echo x > c/key.yml; ln -s c config")["reason"] == "config is a link"
-    assert run(project, key, f"{FIX}; ln -sf airlock.toml kept")["reason"] == "kept is a link"
+    assert run(project, key, "mkdir c; echo x > c/key.yml; ln -s c config")["reason"] == "config is or was a link"
+    for swap in ("ln -sf airlock.toml kept", "rm kept; echo x > kept"):
+        assert run(project, key, f"{FIX}; {swap}")["reason"] == "kept is or was a link"
     assert run(project, key, FIX)["verdict"] == "accepted"
 
 
@@ -251,8 +252,7 @@ def test_the_agent_is_not_blamed_for_what_git_itself_changes(project, key, host)
     (project / "greeting.txt").write_bytes(b"helo\r\n")
     commit(project)
     (project / ".gitattributes").write_text("*.txt text\n")   # so git would store greeting.txt without its \r
-    repo.git(project, "add", ".gitattributes")
-    repo.git(project, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "--message", "x")
+    commit(project, ".gitattributes")
     with pytest.raises(ValueError, match="git add --renormalize"):
         run(project, key, "true")
     assert host == []
@@ -429,20 +429,18 @@ def test_the_key_is_the_one_git_signs_with_or_else_the_usual_one(airlock, projec
     repo.git(project, "config", "user.signingkey", f"{key}.pub")
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     host.clear()
-    repo.git(project, "config", "user.signingkey", key.with_suffix(".pub").read_text())   # git allows this, ssh-keygen does not
-    code, failure = airlock("run", "../task.md")
-    assert code == 2 and failure["error"].startswith("no SSH key at") and host == []
+    # A mistyped path must not mean signing with some other key.
+    for value, error in (("/no/such/key", "no SSH key at /no/such/key: make one with ssh-keygen -t ed25519 -f"), ("~nobody-here/key", "fatal: failed to expand"),
+                         (key.with_suffix(".pub").read_text(), "no SSH key at")):   # git allows this, ssh-keygen does not
+        repo.git(project, "config", "user.signingkey", value)
+        code, failure = airlock("run", "../task.md")
+        assert code == 2 and failure["error"].startswith(error) and host == []
     (project.parent / ".ssh").mkdir()
     for suffix in ("", ".pub"):
         shutil.copy(f"{key}{suffix}", project.parent / ".ssh" / f"id_ed25519{suffix}")
     assert (airlock("run", "../task.md")[0], airlock("verify")[0]) == (0, 0)
     for signer in (f"{new_key(project.parent / 'other')}.pub", ""):   # empty, as from an unset variable in a script
         assert airlock("verify", "--signer", signer)[0] == 2
-    # A mistyped path must not mean signing with some other key.
-    for path, error in (("/no/such/key", "no SSH key at /no/such/key"), ("~nobody-here/key", "fatal: failed to expand")):
-        repo.git(project, "config", "user.signingkey", path)
-        code, failure = airlock("run", "../task.md")
-        assert code == 2 and failure["error"].startswith(error)
 
 
 @pytest.mark.parametrize("args, message", [

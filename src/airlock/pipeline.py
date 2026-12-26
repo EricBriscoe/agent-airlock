@@ -112,7 +112,7 @@ def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], 
     """Put the tree the agent left through each check, noting the results in `record`."""
     base, tree = record["base"], record["tree"]
     begin("rules")
-    violations = rules.violations(config, record["changed"], repo.links(root, tree))
+    violations = rules.violations(config, record["changed"], repo.links(root, record["base"]) + repo.links(root, tree))
     if violations:
         raise Rejected("rules", "; ".join(violations))
 

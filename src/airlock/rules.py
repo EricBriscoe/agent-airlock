@@ -31,7 +31,7 @@ def load(text: str) -> Config:
 def violations(config: Config, changed: Mapping[str, int | None], links: Collection[str] = ()) -> list[str]:
     """What is wrong with a change, given its paths and their changed lines, or None for a binary file.
 
-    `links` are the paths that are symbolic links.
+    `links` are the paths that are symbolic links, before or after it.
     """
     def matches(path: str, patterns: Sequence[str]) -> bool:
         # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` all name the folder
@@ -44,7 +44,7 @@ def violations(config: Config, changed: Mapping[str, int | None], links: Collect
     # `airlock.toml` holds these rules, and `.gitattributes` can change what git writes to disk for a protected file.
     protected = ["airlock.toml", "*.gitattributes", *config.protected]
     found = [f"{path} is protected" for path in changed if matches(path, protected)]
-    found += [f"{path} is a link" for path in changed if path in links]  # it could stand in for a protected file
+    found += [f"{path} is or was a link" for path in changed if path in links]  # it could stand in for a protected file
     found += [f"{path} is binary" for path, lines in changed.items() if lines is None and not matches(path, config.binary)]
     total = sum(lines or 0 for lines in changed.values())
     if total > config.max_changed_lines:
