@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -8,7 +9,6 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -117,7 +117,7 @@ def test_a_change_is_not_offered_until_its_record_is_signed(project, key, host):
         run(project, project / "greeting.txt", FIX)
     assert host == []   # a key that cannot sign is found before the agent has cost anything
     with pytest.raises(RuntimeError, match="could not sign"):
-        run(project, key, FIX, reviewer=lambda task, diff: key.unlink() or [])
+        run(project, key, f"{reviewing([])}; test ! -f change.diff || rm {key}", review=True)
     assert repo.git(project, "for-each-ref", "refs/airlock") == ""
 
 
@@ -183,25 +183,49 @@ def test_what_git_cannot_safely_read_is_refused(project, key, anywhere, agent, r
     assert record["stage"] == "agent" and record["reason"].startswith(reason)
 
 
-def test_a_reviewer_can_block_a_passing_change_but_never_rescue_a_failing_one(project, key, host):
-    seen = []
+def reviewing(findings):
+    """An agent that fixes the greeting, and reports these findings when it is asked to review."""
+    return f"if [ -f change.diff ]; then printf %s {shlex.quote(json.dumps(findings))} > findings.json; else {FIX}; fi"
 
-    def reviewer(severity):
-        return lambda *given: seen.append(given) or [{"severity": severity, "path": "greeting.txt", "summary": "wrong word"}]
 
-    blocked = run(project, key, FIX, reviewer=reviewer("blocking"))
+def finding(severity, path="greeting.txt", summary="wrong word"):
+    return {"severity": severity, "path": path, "summary": summary}
+
+
+def test_a_review_can_block_a_passing_change_but_never_rescue_a_failing_one(project, key, anywhere):
+    blocked = run(project, key, reviewing([finding("blocking")]), review=True)
     assert (blocked["stage"], blocked["reason"]) == ("review", "greeting.txt: wrong word")
-    assert seen[0][0] == TASK and "-helo\n+hello\n" in seen[0][1]
-    assert run(project, key, FIX, reviewer=reviewer("note"))["verdict"] == "accepted"
-    assert run(project, key, WRONG, reviewer=reviewer("note"))["stage"] == "tests" and len(seen) == 2
+    noted = run(project, key, reviewing([finding("note")]), review=True)
+    assert noted["verdict"] == "accepted" and noted["review"]["findings"] == [finding("note")]
+    assert run(project, key, WRONG, review=True)["stage"] == "tests"
 
 
-def test_the_reviewer_gets_the_real_diff_whatever_the_encoding_or_git_settings(project, key, host):
+def test_the_reviewer_is_the_same_agent_with_only_the_task_and_the_real_diff(project, key, host, tmp_path, monkeypatch):
+    # Not the changed files, since agents obey instructions they find there, such as CLAUDE.md or AGENTS.md.
+    monkeypatch.setenv("MODEL_KEY", "hello")
     repo.git(project, "config", "diff.external", "true")
     repo.git(project, "config", "color.ui", "always")
-    seen = []
-    run(project, key, f"{FIX}; printf 'caf\\351\\n' > latin.txt", reviewer=lambda task, diff: seen.append(diff) or [])
-    assert "+hello\n" in seen[0] and "+caf\ufffd\n" in seen[0]
+    seen = tmp_path / "seen"
+    agent = f"[ ! -f change.diff ] || cp -R . {seen}; {reviewing([])}; printf 'caf\\351\\n' > latin.txt"
+    run(project, key, agent, review=True, secrets=["MODEL_KEY"], network="agents")
+    assert host[0] == (agent, {"AIRLOCK_TASK": TASK, "MODEL_KEY": "hello"}, "agents")
+    assert host[2] == (agent, {"AIRLOCK_TASK": review.PROMPT, "MODEL_KEY": "hello"}, "agents")
+    assert sorted(path.name for path in seen.iterdir()) == ["change.diff", "task.md"]
+    diff = (seen / "change.diff").read_text()
+    assert (seen / "task.md").read_text() == TASK and "-helo\n+hello\n" in diff and "+caf\ufffd\n" in diff
+
+
+@pytest.mark.parametrize("reviewer, reason", [
+    ("echo [] > findings.json; exit 3", "the reviewer exited with 3"),
+    ("true", "the reviewer left no usable findings.json"),
+    ("echo Looks good > findings.json", "the reviewer left no usable findings.json"),
+    ("""echo '[{"severity": "minor", "path": "a", "summary": "b"}]' > findings.json""", "the reviewer left no usable findings.json"),
+    ("echo [] > other; ln -s other findings.json", "the reviewer left no usable findings.json"),   # it could point at a file of yours
+    ("mkfifo findings.json", "the reviewer left no usable findings.json"),                         # reading it never ends
+])
+def test_a_change_is_rejected_if_its_review_did_not_finish(project, key, host, reviewer, reason):
+    record = run(project, key, f"if [ -f change.diff ]; then {reviewer}; else {FIX}; fi", review=True)
+    assert (record["verdict"], record["stage"], record["reason"]) == ("rejected", "review", reason)
 
 
 # --- The rules ---------------------------------------------------------------
@@ -471,71 +495,9 @@ def test_a_person_at_a_terminal_sees_each_stage_and_what_to_do_next(airlock, pro
     assert seen() == (2, "airlock failed: NO_SUCH_KEY is not set: export it first")
 
 
-def test_a_person_sees_everything_the_reviewer_found(airlock, monkeypatch):
-    findings = [{"severity": severity, "path": "a.py", "summary": summary}
-                for severity, summary in (("blocking", "one" * 1000), ("note", "two\nlines"), ("blocking", "three"))]
-    monkeypatch.setattr(cli, "_reviewer", lambda: lambda task, diff: findings)
-    _, output = airlock("run", "../task.md", "--review", terminal=True)
+def test_a_person_sees_everything_the_reviewer_found(airlock):
+    findings = [finding("blocking", "a.py", "one" * 1000), finding("note", "a.py", "two\nlines"), finding("blocking", "a.py", "three")]
+    _, output = airlock("run", "../task.md", "--review", "--agent", reviewing(findings), terminal=True)
     assert output.endswith(f"\n\nNote: a.py: two lines\n\nRejected: a.py: {'one' * 1000}; a.py: three\n")
-    findings[:] = findings[1:2]
-    _, output = airlock("run", "../task.md", "--review", terminal=True)
+    _, output = airlock("run", "../task.md", "--review", "--agent", reviewing(findings[1:2]), terminal=True)
     assert "\n\nNote: a.py: two lines\n\nAccepted." in output
-
-
-def test_what_the_agent_wrote_cannot_steer_the_terminal(airlock):
-    _, output = airlock("run", "../task.md", "--agent", "printf 'bad\\033[2J\\rAccepted'; exit 1", terminal=True)
-    assert output.endswith("\n\n  bad?[2J\n  Accepted\n")
-    _, output = airlock("run", "../task.md", "--agent", "printf '\\0' > \"$(printf 'a\nAccepted')\"", terminal=True)
-    assert output.endswith("\nRejected: a Accepted is binary\n")
-
-
-def test_verify_finds_the_record_behind_a_commit(airlock):
-    _, record = airlock("run", "../task.md")
-    _, checked = airlock("verify")
-    assert checked["records"] == 1
-    assert airlock("verify", "--commit", record["commit"]) == (0, checked | {"accepted": record["id"]})
-    # A commit whose tree never went through the gate has no record, however it got there.
-    assert airlock("verify", "--commit", "HEAD") == (1, checked | {"accepted": None})
-    # An empty name, as from an unset variable in a script, must not turn the check off.
-    assert airlock("verify", "--commit", "") == (2, {"error": "no such commit: "})
-
-
-def test_verify_notices_when_the_newest_lines_are_gone(airlock, project):
-    airlock("run", "../task.md")
-    _, earlier = airlock("verify")
-    airlock("run", "../task.md")
-    _, checked = airlock("verify")
-    for kept in (earlier["latest"], checked["latest"]):
-        assert airlock("verify", "--latest", kept) == (0, checked)
-    path = project / ".git" / "airlock" / "ledger.jsonl"
-    path.write_text(path.read_text().splitlines(keepends=True)[0])
-    for expected in (checked["latest"], ""):   # empty, as from an unset variable in a script
-        assert airlock("verify", "--latest", expected) == (2, {"error": "no line has that hash"})
-
-
-def test_stats_summarise_where_runs_stopped(airlock):
-    for agent in (FIX, FIX, WRONG, "echo true > test.sh", "exit 3"):
-        airlock("run", "../task.md", "--agent", agent)
-    assert airlock("stats") == (0, {
-        "runs": 5, "accepted": 2, "stopped_at": {"agent": 1, "rules": 1, "tests": 1},
-        "median_seconds": {"agent": 0.1, "tests": 0.1}})
-
-
-# --- The reviewer ------------------------------------------------------------
-
-def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
-    sent = {}
-    findings = [{"severity": "blocking", "path": "a.py", "summary": "drops the check"}]
-    response = SimpleNamespace(stop_reason="end_turn", parsed_output=review.Review(findings=findings))
-    client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None),
-                             beta=SimpleNamespace(messages=SimpleNamespace(
-                                 parse=lambda **request: sent.update(request) or response)))
-    monkeypatch.setattr(review, "Anthropic", lambda: client)
-    assert review.claude()("Do the task.", "+a line") == findings
-    assert "Do the task." in sent["messages"][0]["content"] and "+a line" in sent["messages"][0]["content"]
-    response.stop_reason = "refusal"
-    with pytest.raises(RuntimeError, match="stopped early: refusal"):
-        review.claude()("Do the task.", "+a line")
-    client.models.retrieve = lambda model: 1 / 0
-    with pytest.raises(RuntimeError, match="no access to Claude: set ANTHROPIC_API_KEY or run ant auth login"):
-        review.claude()

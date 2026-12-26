@@ -32,11 +32,6 @@ def _key(root: Path) -> Path:
     return path
 
 
-def _reviewer() -> pipeline.Reviewer:
-    from . import review  # slow to import, and most commands do without it
-    return review.claude()
-
-
 class _Screen:
     """Shows a person each stage while it runs and then how it ended."""
 
@@ -61,8 +56,7 @@ def _run(args: argparse.Namespace) -> Result:
     try:
         record, output = pipeline.run(
             root, Path(args.task).read_text(), args.agent, key=_key(root), network=network, secrets=secrets,
-            reviewer=_reviewer() if args.review else None,
-            begin=screen.begin if args.terminal else lambda stage: None)
+            review=args.review, begin=screen.begin if args.terminal else lambda stage: None)
     except BaseException:
         screen.end(" ")  # neither a tick nor a cross: the stage gave no verdict
         raise
@@ -107,7 +101,7 @@ def _parser() -> argparse.ArgumentParser:
     run.set_defaults(handler=_run, terminal=sys.stdout.isatty())
     run.add_argument("task", help="file holding the task; the agent reads it from $AIRLOCK_TASK")
     run.add_argument("--agent", help="command that makes the change, instead of `agent` in airlock.toml")
-    run.add_argument("--review", action="store_true", help="have Claude review a change that passes its tests")
+    run.add_argument("--review", action="store_true", help="have the agent review a change that passes its tests")
 
     verify = commands.add_parser("verify", help="check that the ledger's lines are signed and in order")
     verify.set_defaults(handler=_verify)

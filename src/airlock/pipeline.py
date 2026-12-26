@@ -2,17 +2,13 @@
 
 import os
 import tempfile
-import time
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import ledger, repo, rules, sandbox
-
-# Takes the task and the diff. Returns findings, each with a severity ("blocking" or "note"), a path and a summary.
-Reviewer = Callable[[str, str], list[dict[str, str]]]
+from . import ledger, repo, review, rules, sandbox
 
 
 class Rejected(Exception):
@@ -28,12 +24,13 @@ def ledger_path(root: Path) -> Path:
 
 
 def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "none",
-        secrets: Sequence[str] = (), reviewer: Reviewer | None = None,
+        secrets: Sequence[str] = (), review: bool = False,
         begin: Callable[[str], None] = lambda stage: None) -> tuple[dict[str, Any], str]:
     """Run an agent on a copy of the current commit, judge what it changed, and add a signed record to the ledger.
 
     The agent is the command `agent`, or else the one in `airlock.toml`. It reads the task from $AIRLOCK_TASK and gets
-    the environment variables named in `secrets`. `begin` is told each stage as it starts.
+    the environment variables named in `secrets`. With `review` it then runs again, to judge a change that passed its
+    tests. `begin` is told each stage as it starts.
     An accepted change becomes a commit at refs/airlock/<id>. No branch or checkout moves.
     Returns the record, and what the agent or the tests printed if they failed.
     """
@@ -61,6 +58,11 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
         "image": image,
     }
     output = ""
+
+    def ask(task: str, work: Path) -> sandbox.Run:
+        env = {"AIRLOCK_TASK": task} | {name: os.environ[name] for name in secrets}
+        return sandbox.run(image, command, work, env=env, network=network, timeout=config.timeout)
+
     try:
         with tempfile.TemporaryDirectory() as scratch:
             work = Path(scratch, "work")
@@ -68,8 +70,7 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
             if repo.snapshot(root, base, work) != repo.git(root, "rev-parse", f"{base}^{{tree}}").strip():
                 raise ValueError("git would change files the agent has not touched, most likely their line endings: "
                                  "run git add --renormalize . and commit")
-            env = {"AIRLOCK_TASK": task} | {name: os.environ[name] for name in secrets}
-            done = sandbox.run(image, command, work, env=env, network=network, timeout=config.timeout)
+            done = ask(task, work)
             record["agent"]["seconds"] = round(done.seconds, 2)
             if done.exit != 0:
                 raise Rejected("agent", _ended("the agent", done.exit), done.output)
@@ -81,7 +82,10 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
             record["changed"] = repo.changed(root, base, tree)
             if not record["changed"]:
                 raise Rejected("agent", "the agent left nothing to commit", done.output)
-        _judge(root, task, config, record, reviewer, begin)
+        _judge(root, config, record, begin)
+        if review:
+            begin("review")
+            _review(ask, task, repo.diff(root, base, tree), record)
         title = task.strip().splitlines()[0][:72]
         record["commit"] = repo.commit(root, tree, base, f"{title}\n\nAirlock-Run: {record['id']}")
         record["verdict"] = "accepted"
@@ -107,8 +111,7 @@ def _check_files(work: Path) -> None:
                 raise Rejected("agent", f"the agent left {path.relative_to(work)}, which is not a readable file")
 
 
-def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], reviewer: Reviewer | None,
-           begin: Callable[[str], None]) -> None:
+def _judge(root: Path, config: rules.Config, record: dict[str, Any], begin: Callable[[str], None]) -> None:
     """Put the tree the agent left through each check, noting the results in `record`."""
     base, tree = record["base"], record["tree"]
     begin("rules")
@@ -125,14 +128,24 @@ def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], 
     if done.exit != 0:
         raise Rejected("tests", _ended("the tests", done.exit), done.output)
 
-    if reviewer:
-        begin("review")
-        started = time.monotonic()
-        findings = reviewer(task, repo.diff(root, base, tree))
-        record["review"] = {"findings": findings, "seconds": round(time.monotonic() - started, 2)}
-        blocking = [f"{finding['path']}: {finding['summary']}" for finding in findings if finding["severity"] == "blocking"]
-        if blocking:
-            raise Rejected("review", "; ".join(blocking))
+
+def _review(ask: Callable[[str, Path], sandbox.Run], task: str, diff: str, record: dict[str, Any]) -> None:
+    """Have the agent judge the change from the diff alone: it would obey a CLAUDE.md or AGENTS.md among the files."""
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        (work / "task.md").write_text(task)
+        (work / "change.diff").write_text(diff)
+        done = ask(review.PROMPT, work)
+        if done.exit != 0:
+            raise Rejected("review", _ended("the reviewer", done.exit), done.output)
+        try:
+            findings = review.findings(work / "findings.json")
+        except (OSError, ValueError):
+            raise Rejected("review", "the reviewer left no usable findings.json", done.output) from None
+    record["review"] = {"findings": findings, "seconds": round(done.seconds, 2)}
+    blocking = [f"{finding['path']}: {finding['summary']}" for finding in findings if finding["severity"] == "blocking"]
+    if blocking:
+        raise Rejected("review", "; ".join(blocking))
 
 
 def _ended(what: str, exit: int | None) -> str:

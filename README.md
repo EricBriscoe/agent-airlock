@@ -10,7 +10,7 @@ A [script](docs/demo.tape) stands in for the coding agent in this recording.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/stack-dark.svg">
-<img src="docs/stack-light.svg" width="838" alt="You have a repository with an airlock.toml, a task and a coding agent. airlock runs the agent on a copy in a container, checks the change against the rules, runs the tests in a second container and, if you ask, has Claude review it. If the change passes, you get a commit to merge. If not, you get the reason. Either way you get a signed record, which airlock verify checks.">
+<img src="docs/stack-light.svg" width="838" alt="You have a repository with an airlock.toml, a task and a coding agent. airlock runs the agent on a copy in a container, checks the change against the rules, runs the tests in a second container and, if you ask, has the agent review it. If the change passes, you get a commit to merge. If not, you get the reason. Either way you get a signed record, which airlock verify checks.">
 </picture>
 
 ## Setup
@@ -59,17 +59,15 @@ git config --add airlock.secret ANTHROPIC_API_KEY
 
 Write the task in a file and run `airlock run task.md`.
 
-- `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, Claude also reviews a change that passes its tests.
+- `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, the agent runs once more to review a change that passed, from the task and the diff alone.
 - `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also checks that a run accepted exactly the files on main, and exits 1 if none did. Only the agent's change was judged, not what was there before.
 - `airlock stats` counts where runs stopped and how long each stage takes.
-
-`--review` makes paid API calls and needs `ANTHROPIC_API_KEY`, or a sign-in with the [ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart).
 
 ## What one run does
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/run-dark.svg">
-<img src="docs/run-light.svg" width="838" alt="airlock reads airlock.toml from the current commit and copies that commit's files to the agent's container, which has no network or secrets unless you allow them. What the agent leaves is stored as a git tree. The rules check its paths, binary files and size. The tests run on a clean copy of it in a second container with no network or secrets. With --review, Claude reads the task and the diff, and a blocking finding rejects the change. Every verdict adds a signed line to the ledger. After that, an accepted change is offered as a commit at refs/airlock/&lt;id&gt;.">
+<img src="docs/run-light.svg" width="838" alt="airlock reads airlock.toml from the current commit and copies that commit's files to the agent's container, which has no network or secrets unless you allow them. What the agent leaves is stored as a git tree. The rules check its paths, binary files and size. The tests run on a clean copy of it in a second container with no network or secrets. With --review, the agent runs again in a new container that holds only the task and the diff, and a blocking finding rejects the change. Every verdict adds a signed line to the ledger. After that, an accepted change is offered as a commit at refs/airlock/&lt;id&gt;.">
 </picture>
 
 - The agent's copy has no `.git`, and git reads what the agent wrote without your hooks, filters or settings, so nothing it leaves behind runs on your machine before you merge.
