@@ -35,7 +35,7 @@ def image_id(image: str) -> str:
     if subprocess.run(inspect, capture_output=True).returncode:
         pull = subprocess.run(["docker", "pull", "--quiet", image], capture_output=True, text=True)
         if pull.returncode:
-            raise RuntimeError(pull.stderr.strip())
+            raise RuntimeError(f"image {image}: {pull.stderr.strip()}")
     return subprocess.run(inspect, capture_output=True, text=True, check=True).stdout.strip()
 
 

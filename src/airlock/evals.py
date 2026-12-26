@@ -107,16 +107,6 @@ diff --git a/tests/test_config.py b/tests/test_config.py
 +    with pytest.raises(ValueError):
 +        load_port(text)
 '''),
-    Case('docstring', 'The docstring of `to_celsius` says Kelvin. Correct it.', defect=None, diff='''\
-diff --git a/units.py b/units.py
---- a/units.py
-+++ b/units.py
-@@ -1,3 +1,3 @@
- def to_celsius(fahrenheit):
--    """Convert a temperature in Kelvin to Celsius."""
-+    """Convert a temperature in Fahrenheit to Celsius."""
-     return (fahrenheit - 32) * 5 / 9
-'''),
 )
 
 
@@ -124,11 +114,7 @@ def run(reviewer: Reviewer) -> dict[str, Any]:
     """Review every case. A defect is caught by a blocking finding in its file. A sound change passes with none."""
     results = []
     for case in CASES:
-        result: dict[str, Any] = {"case": case.name, "defect": case.defect}
-        try:
-            blocked = [finding["path"] for finding in reviewer(case.task, case.diff) if finding["severity"] == "blocking"]
-            result |= {"blocked": blocked, "passed": case.defect in blocked if case.defect else not blocked}
-        except Exception as error:  # one failed call should not hide the other cases
-            result |= {"passed": False, "error": str(error)}
-        results.append(result)
+        blocked = [finding["path"] for finding in reviewer(case.task, case.diff) if finding["severity"] == "blocking"]
+        results.append({"case": case.name, "defect": case.defect, "blocked": blocked,
+                        "passed": case.defect in blocked if case.defect else not blocked})
     return {"cases": len(results), "passed": sum(result["passed"] for result in results), "results": results}

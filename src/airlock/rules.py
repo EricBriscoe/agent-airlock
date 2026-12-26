@@ -2,47 +2,47 @@
 
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from fnmatch import fnmatchcase
+from typing import get_origin
 
 
 @dataclass(frozen=True)
-class Rules:
-    image: str                     # container image for the agent and the tests
-    test: str                      # command that must exit 0
-    agent: str = ""                # command that makes the change, unless the run names another
-    protected: Sequence[str] = ()  # shell-style patterns for paths the agent may not change
-    binary: Sequence[str] = ()     # patterns for binary files it may change, unseen by the size limit and the reviewer
+class Config:
+    image: str               # container image for the agent and the tests
+    agent: str               # command that makes the change
+    test: str                # command that must exit 0
     max_changed_lines: int = 400
-    timeout: float = 600           # seconds, for the agent and again for the tests
+    timeout: int = 600       # seconds, for the agent and again for the tests
+    protected: list[str] = field(default_factory=list)  # shell-style patterns for paths the agent may not change
+    binary: list[str] = field(default_factory=list)     # the same for binary files it may, whose contents go unchecked
 
 
-def load(text: str | None) -> Rules:
-    if text is None:
-        raise ValueError("airlock.toml is not in the base commit: commit it first")
+def load(text: str) -> Config:
     try:
         values = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"airlock.toml: {error}") from None
-    if not {"image", "test"} <= values.keys():
-        raise ValueError("airlock.toml needs an image and a test command")
-    for name in values.keys() - {field.name for field in fields(Rules)}:
-        raise ValueError(f"airlock.toml: there is no setting called {name}")
-    for name in ("protected", "binary"):
-        if not isinstance(values.get(name, []), list):  # a lone string would match one letter at a time
-            raise ValueError(f"airlock.toml: {name} must be a list")
-    return Rules(**values)
+    kinds = {field.name: get_origin(field.type) or field.type for field in fields(Config)}
+    for name, value in values.items():
+        if name not in kinds:
+            raise ValueError(f"airlock.toml: there is no setting called {name}")
+        if type(value) is not kinds[name]:
+            raise ValueError(f"airlock.toml: {name} cannot be {value!r}")
+    if not {"image", "agent", "test"} <= values.keys():
+        raise ValueError("airlock.toml needs an image, an agent command and a test command")
+    return Config(**values)
 
 
-def broken(rules: Rules, changed: Mapping[str, int | None]) -> list[str]:
+def violations(config: Config, changed: Mapping[str, int | None]) -> list[str]:
     """What is wrong with a change, given its paths and their changed lines, or None for a binary file."""
     def matches(path: str, patterns: Sequence[str]) -> bool:
         return any(fnmatchcase(path, pattern) for pattern in patterns)
 
     # An agent may never loosen its own rules, so `airlock.toml` is always protected.
-    found = [f"{path} is protected" for path in changed if matches(path, ["airlock.toml", *rules.protected])]
-    found += [f"{path} is binary" for path, lines in changed.items() if lines is None and not matches(path, rules.binary)]
+    found = [f"{path} is protected" for path in changed if matches(path, ["airlock.toml", *config.protected])]
+    found += [f"{path} is binary" for path, lines in changed.items() if lines is None and not matches(path, config.binary)]
     total = sum(lines or 0 for lines in changed.values())
-    if total > rules.max_changed_lines:
-        found.append(f"{total} changed lines is over the limit of {rules.max_changed_lines}")
+    if total > config.max_changed_lines:
+        found.append(f"{total} changed lines is over the limit of {config.max_changed_lines}")
     return found

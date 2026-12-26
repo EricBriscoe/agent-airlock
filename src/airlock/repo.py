@@ -16,7 +16,7 @@ def git(root: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
     return done.stdout
 
 
-def state(root: Path) -> Path:
+def state_dir(root: Path) -> Path:
     """Where the ledger and the test cache live: in the git directory, which every worktree shares."""
     return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "airlock")
 
@@ -29,12 +29,11 @@ def resolve(root: Path, name: str, kind: str) -> str:
         raise ValueError(f"no such commit: {name}") from None
 
 
-def read(root: Path, commit: str, path: str) -> str | None:
-    """A file's text at a commit, or None when the commit has no such file."""
+def read(root: Path, commit: str, path: str) -> str:
     try:
         return git(root, "show", f"{commit}:{path}")
     except RuntimeError:
-        return None
+        raise ValueError(f"{path} is not in the current commit: commit it first") from None
 
 
 def setting(root: Path, *query: str) -> list[str]:
@@ -93,8 +92,8 @@ def diff(root: Path, base: str, tree: str) -> str:
         return isolated("diff", "--no-renames", base, tree)
 
 
-def commit(root: Path, tree: str, parent: str, message: str, author: str) -> str:
+def commit(root: Path, tree: str, parent: str, message: str) -> str:
     """Make a commit of a tree on top of `parent`. No ref names it yet."""
-    identity = {"GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": "agent@airlock.invalid",
+    identity = {"GIT_AUTHOR_NAME": "agent", "GIT_AUTHOR_EMAIL": "agent@airlock.invalid",
                 "GIT_COMMITTER_NAME": "airlock", "GIT_COMMITTER_EMAIL": "airlock@airlock.invalid"}
     return git(root, "commit-tree", tree, "-p", parent, "-m", message, env=os.environ | identity).strip()

@@ -25,18 +25,22 @@ def _lines(path: Path) -> list[str]:
     return path.read_text().splitlines()
 
 
+def sign(text: str, key: Path) -> str:
+    done = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=text,
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"could not sign with {key}: {done.stderr.strip()}")
+    return done.stdout
+
+
 def append(path: Path, record: dict[str, Any], key: Path) -> None:
     """Sign `record` with the private key at `key` and add it to the end of the ledger."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as file:
         fcntl.flock(file, fcntl.LOCK_EX)  # another run may be ending too
-        lines = _lines(path)
+        lines = path.read_text().splitlines()
         entry = {"prev": sha256(lines[-1]) if lines else "", "record": record}
-        signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=_canonical(entry),
-                                capture_output=True, text=True)
-        if signed.returncode:
-            raise RuntimeError(f"could not sign with {key}: {signed.stderr.strip()}")
-        file.write(_canonical(entry | {"signature": signed.stdout}) + "\n")
+        file.write(_canonical(entry | {"signature": sign(_canonical(entry), key)}) + "\n")
 
 
 def read(path: Path) -> list[dict[str, Any]]:
@@ -66,7 +70,7 @@ def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
             check = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", "runner", "-n", NAMESPACE,
                                     "-s", str(signature)], input=_canonical(entry), capture_output=True, text=True)
             if check.returncode:
-                raise ValueError(f"line {number}: the signature does not match")
+                raise ValueError(f"line {number}: changed, or signed with another key")
             records.append(entry["record"])
             prev = sha256(line)
     return records, prev
