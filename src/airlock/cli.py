@@ -48,7 +48,7 @@ class _Screen:
         print(f"  {stage}", end="", flush=True)
 
     def end(self, mark: str) -> None:
-        if self.stage:
+        if self.stage:  # nothing has begun when the result is printed as JSON
             print(f"\r{mark} {self.stage:<8}{time.monotonic() - self.started:.1f}s")
 
 
@@ -76,7 +76,7 @@ def _verify(args: argparse.Namespace) -> Result:
     signer = Path(f"{_key(root)}.pub" if args.signer is None else args.signer)
     records, hashes = ledger.verify(pipeline.ledger_path(root), signer)
     if args.latest is not None and args.latest not in hashes:
-        raise ValueError("the line with that hash is gone")
+        raise ValueError("no line has that hash")
     result = {"records": len(records), "latest": hashes[-1]}
     if args.commit is None:
         return 0, result

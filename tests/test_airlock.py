@@ -334,7 +334,7 @@ def test_the_container_is_started_locked_down():
     ("test \"$(id -u)\" != 0", True),                # not root
     ("cp /bin/busybox /tmp/true; /tmp/true", True),   # programs run from /tmp, as `go test` needs
     ("wget -q -T 3 -O- http://1.1.1.1", False),      # no network
-    ("echo x > /etc/made", False),                   # the rest of the filesystem is read-only
+    ("echo x > /var/tmp/made", False),               # the rest of the filesystem is read-only
 ])
 def test_what_a_command_can_do_inside_the_container(tmp_path, command, allowed):
     assert (sandbox.run("alpine:3", command, tmp_path, timeout=30).exit == 0) is allowed
@@ -510,7 +510,7 @@ def test_verify_notices_when_the_newest_lines_are_gone(airlock, project):
     path = project / ".git" / "airlock" / "ledger.jsonl"
     path.write_text(path.read_text().splitlines(keepends=True)[0])
     for expected in (checked["latest"], ""):   # empty, as from an unset variable in a script
-        assert airlock("verify", "--latest", expected) == (2, {"error": "the line with that hash is gone"})
+        assert airlock("verify", "--latest", expected) == (2, {"error": "no line has that hash"})
 
 
 def test_stats_summarise_where_runs_stopped(airlock):
