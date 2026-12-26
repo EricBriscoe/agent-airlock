@@ -1,6 +1,6 @@
 # agent-airlock
 
-Lets a coding agent work on your repository without trusting it. The agent gets a copy in a container, and you get a commit to merge only if its change follows your rules and passes your tests.
+Lets a coding agent work on your repository without trusting it. The agent gets a copy of the current commit in a container, and you get a commit to merge only if its change follows your rules and passes your tests.
 
 <img src="docs/demo.gif" width="838" alt="A terminal recording. The first task says: Fix add() in calc.py. The command airlock run task.md ticks off agent, rules and tests, says Accepted, and prints the git merge command, which is then run. The second task says: Make the tests faster. The same command ticks agent, puts a cross at rules and says: Rejected: tests/test_calc.py is protected.">
 
@@ -21,7 +21,7 @@ You need [uv](https://docs.astral.sh/uv/), git, a running Docker, and an SSH key
 uv tool install git+https://github.com/EricBriscoe/agent-airlock
 ```
 
-Build an image that holds your agent and whatever your tests need, since the tests run without a network. Your files are at `/work` in it. For Claude Code and a Node project with no dependencies:
+Build an image that holds your agent and whatever your tests need, since the tests run without a network. Your files are mounted at `/work`, which hides whatever the image has there, so put dependencies elsewhere: Node also looks in `/node_modules`. For Claude Code and a Node project with no dependencies:
 
 ```
 docker build -t my-agent - <<'END'
@@ -74,7 +74,7 @@ Write the task in a file and run `airlock run task.md`.
 - The agent's copy has no `.git`, and git reads what the agent wrote without your hooks, filters or settings, so nothing it leaves behind runs on your machine before you merge.
 - `airlock.toml` is always protected, so an agent cannot loosen the rules.
 - Both containers run as your user, with no capabilities, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited. They can write only to `/work`, `/tmp`, memory under `/dev` and volumes the image declares, and cannot run programs from `/tmp`.
-- The record keeps the last 2,000 characters the tests printed, but nothing the agent printed, since that may hold a secret.
+- The record keeps the last 2,000 characters the tests printed, but nothing the agent printed, since that may hold a secret. If the agent fails, a terminal shows it.
 
 ## Limits
 
