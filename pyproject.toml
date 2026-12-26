@@ -4,10 +4,7 @@ version = "0.1.0"
 description = "Run a coding agent's task in a throwaway container, verify the result in a second one with no network, and keep a signed record of every change."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
-
-[project.optional-dependencies]
-claude = ["anthropic>=2.25"]
+dependencies = ["anthropic>=2.25"]
 
 [project.scripts]
 airlock = "airlock.cli:main"
@@ -24,7 +21,6 @@ packages = ["src/airlock"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["docker: needs a running Docker daemon"]
 
 [tool.mypy]
 files = ["src"]

@@ -2,6 +2,5 @@ __pycache__/
 .venv/
 *.egg-info/
 dist/
-uv.lock
 .mypy_cache/
 .pytest_cache/
