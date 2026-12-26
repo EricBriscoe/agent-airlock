@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -64,7 +66,7 @@ def key(tmp_path):
 
 
 def run(project, agent, key, box, **options):
-    return pipeline.run(project, "Fix the greeting.", agent, key=key, state=project.parent / "state", box=box, **options)
+    return pipeline.run(project, "Fix the greeting.", agent, key=key, state=project.parent / "state", box=box, **options)[0]
 
 
 # --- The pipeline ------------------------------------------------------------
@@ -160,6 +162,35 @@ def test_the_reviewer_sees_the_task_and_the_diff(project, key):
     assert seen[0][0] == "Fix the greeting." and "-helo\n+hello\n" in seen[0][1]
 
 
+def test_tracked_files_that_git_ignores_survive(project, key, box):
+    (project / ".gitignore").write_text("*.log\n")
+    (project / "kept.log").write_text("tracked all the same\n")
+    repo.git(project, "add", "--force", "kept.log")
+    repo.git(project, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},submodule")
+    commit(project)
+    assert run(project, FIX, key, box)["changed"] == ["greeting.txt"]
+
+
+def test_a_change_is_not_accepted_until_its_record_is_signed(project, tmp_path, key):
+    with pytest.raises(RuntimeError, match="could not sign"):
+        run(project, FIX, project / "greeting.txt", Local())
+    assert repo.git(project, "for-each-ref", "refs/airlock") == ""
+
+
+def test_an_empty_task_stops_the_run_before_anything_starts(project, key):
+    box = Local()
+    with pytest.raises(ValueError, match="the task is empty"):
+        pipeline.run(project, "\n", FIX, key=key, state=project.parent / "state", box=box)
+    assert box.commands == []
+
+
+def test_the_reviewer_gets_the_real_diff_whatever_the_file_or_git_settings(project, key):
+    repo.git(project, "config", "diff.external", "true")
+    seen = []
+    run(project, f"{FIX}; printf 'caf\\351\\n' > latin.txt", key, Local(), reviewer=lambda brief, diff: seen.append(diff) or [])
+    assert "+hello\n" in seen[0] and "+caf\ufffd\n" in seen[0]
+
+
 def test_rules_come_from_the_base_commit_not_the_working_tree(project, key):
     (project / "airlock.toml").write_text('image = "alpine:3"\ntest = "true"\n')   # an uncommitted loosening
     assert run(project, "echo howdy > greeting.txt", key, Local())["stage"] == "tests"
@@ -190,8 +221,12 @@ def test_policy_protects_paths_and_limits_binary_files_and_size():
 def test_policy_needs_an_image_and_a_test_command():
     with pytest.raises(ValueError, match="airlock.toml needs"):
         policy.load('image = "alpine:3"\n')
-    with pytest.raises(ValueError, match="no airlock.toml"):
+    with pytest.raises(ValueError, match="airlock.toml is not in the base commit"):
         policy.load(None)
+    for text, message in (('protected = "test.sh"', "protected must be a list"), ('protcted = []', "protcted"),
+                          ("test = ", "airlock.toml: Invalid value")):
+        with pytest.raises(ValueError, match=message):
+            policy.load(f'image = "alpine:3"\n{text}' if "test =" in text else f'image = "alpine:3"\ntest = "true"\n{text}')
 
 
 # --- The ledger --------------------------------------------------------------
@@ -213,6 +248,13 @@ def test_ledger_verifies_and_names_the_first_line_that_was_changed(tmp_path, key
     assert broken([lines[0], lines[1].replace('"task":"1"', '"task":"9"'), lines[2]]) == "line 2: the signature does not match"
     assert broken([lines[0], lines[2]]) == "line 2: does not follow the line before it"
     assert broken([lines[1], lines[0], lines[2]]) == "line 1: does not follow the line before it"
+
+
+def test_ledger_survives_runs_that_end_together(tmp_path, key):
+    path = tmp_path / "ledger.jsonl"
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: ledger.append(path, {"task": str(n)}, key), range(8)))
+    assert len(ledger.verify(path, key.with_suffix(".pub"))) == 8
 
 
 def test_ledger_rejects_a_record_signed_by_someone_else(tmp_path, key):
@@ -270,10 +312,19 @@ def test_what_a_command_can_do_inside_the_container(tmp_path, command, allowed):
 
 @pytest.mark.docker
 @pytest.mark.skipif(not DOCKER, reason="Docker is not running")
-def test_a_command_past_its_time_limit_is_killed(tmp_path):
-    done = sandbox.Docker().run("alpine:3", "sleep 60", tmp_path, timeout=2)
-    assert done.exit is None and done.seconds < 30
-    assert subprocess.run(["docker", "ps", "-q", "--filter", "name=airlock-"], capture_output=True, text=True).stdout == ""
+def test_no_container_outlives_its_run(project, key, tmp_path):
+    waiting = f"sleep 60 # {uuid.uuid4()}"
+    running = lambda: waiting in subprocess.run(["docker", "ps", "--no-trunc"], capture_output=True, text=True).stdout
+    assert sandbox.Docker().run("alpine:3", waiting, tmp_path, timeout=2).exit is None and not running()
+    (tmp_path / "task.md").write_text("Wait.")
+    airlock = subprocess.Popen([sys.executable, "-c", "from airlock.cli import main; raise SystemExit(main())", "run",
+                                str(tmp_path / "task.md"), "--repo", str(project), "--key", str(key), "--agent", waiting],
+                               stdout=subprocess.PIPE, text=True)
+    while not running():
+        assert airlock.poll() is None
+    airlock.terminate()
+    assert json.loads(airlock.communicate(timeout=30)[0]) == {"error": "interrupted"} and airlock.returncode == 2
+    assert not running()
 
 
 # --- The command line --------------------------------------------------------
@@ -290,7 +341,7 @@ def airlock(project, key, monkeypatch, capsys):
     task.write_text("Fix the greeting.\n")
 
     def call(*args):
-        code = cli.main([*args, "--repo", str(project)])
+        code = cli.main([args[0], "--repo", str(project), *args[1:]])
         return code, json.loads(capsys.readouterr().out)
 
     def terminal(*args):
@@ -405,6 +456,8 @@ def test_a_person_sees_what_the_failing_tests_printed(settled, project):
 def test_what_the_agent_wrote_cannot_steer_the_terminal(settled, project):
     (project / "airlock.toml").write_text('image = "alpine:3"\ntest = "cat greeting.txt; exit 1"\n')
     commit(project)
+    _, output = settled.terminal("run", settled.task, "--agent", "echo log in first; exit 3")
+    assert output.endswith("Rejected: the agent exited with 3\n\n  log in first\n")
     _, output = settled.terminal("run", settled.task, "--agent", "printf 'bad\\033[2J\\rAccepted' > greeting.txt")
     assert output.endswith("\n\n  bad?[2J\n  Accepted\n")
 
@@ -418,6 +471,23 @@ def test_verify_finds_the_record_behind_a_commit(airlock, project):
     # A commit whose tree never went through the gate has no record, however it got there.
     code, found = airlock("verify", "--signer", airlock.signer, "--commit", "HEAD")
     assert code == 1 and found == checked | {"accepted": None}
+    # An empty name, as from an unset variable in a script, must not turn the check off.
+    assert airlock("verify", "--signer", airlock.signer, "--commit", "") == (2, {"error": "no such commit: "})
+
+
+@pytest.mark.parametrize("args, message", [
+    (["run", "nowhere.md", "--agent", "true"], "nowhere.md: No such file or directory"),
+    (["verify"], "no runs recorded yet"),
+    (["stats"], "no runs recorded yet"),
+])
+def test_a_mistake_gets_one_clear_line(settled, args, message):
+    assert settled(*args) == (2, {"error": message})
+
+
+def test_run_works_from_a_folder_inside_the_repository(settled, project):
+    (project / "docs").mkdir()
+    code, record = settled("run", settled.task, "--repo", str(project / "docs"))
+    assert code == 0 and record["changed"] == ["greeting.txt"]
 
 
 def test_verify_compares_the_ledger_with_the_latest_hash_it_printed_before(airlock, project):

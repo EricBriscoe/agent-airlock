@@ -8,7 +8,8 @@ from pathlib import Path
 
 
 def git(root: Path, *args: str, env: Mapping[str, str] = {}) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, env=os.environ | env)
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace",
+                          env=os.environ | env)
     if done.returncode:
         raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
     return done.stdout
@@ -20,6 +21,14 @@ def read(root: Path, commit: str, path: str) -> str | None:
         return git(root, "show", f"{commit}:{path}")
     except RuntimeError:
         return None
+
+
+def resolve(root: Path, name: str) -> str:
+    """The hash of the commit or tree with this name."""
+    try:
+        return git(root, "rev-parse", "--verify", "--quiet", name).strip()
+    except RuntimeError:
+        raise ValueError(f"no such commit: {name.partition('^')[0]}") from None
 
 
 def setting(root: Path, name: str, *options: str) -> list[str]:
@@ -38,10 +47,11 @@ def export(root: Path, tree: str, into: Path) -> None:
         git(root, "checkout-index", "--all", f"--prefix={into}/", env=index)
 
 
-def snapshot(root: Path, directory: Path) -> str:
-    """Store a directory's files as a tree and return its hash. Files git ignores are left out."""
+def snapshot(root: Path, base: str, directory: Path) -> str:
+    """Store a directory's files as a tree and return its hash. Files git ignores are left out, unless `base` has them."""
     with tempfile.TemporaryDirectory() as scratch:
         index = {"GIT_INDEX_FILE": f"{scratch}/index"}
+        git(root, "read-tree", base, env=index)
         git(root, f"--work-tree={directory}", "add", "--all", env=index)
         return git(root, "write-tree", env=index).strip()
 
@@ -64,13 +74,11 @@ def binary(root: Path, base: str, tree: str) -> list[str]:
 
 
 def diff(root: Path, base: str, tree: str) -> str:
-    return git(root, "diff", "--no-renames", base, tree)
+    return git(root, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", base, tree)
 
 
-def commit(root: Path, tree: str, parent: str, message: str, ref: str, author: str) -> str:
-    """Commit a tree on top of `parent` and point `ref` at it."""
+def commit(root: Path, tree: str, parent: str, message: str, author: str) -> str:
+    """Make a commit of a tree on top of `parent`. No ref names it yet."""
     identity = {"GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": "agent@airlock.invalid",
                 "GIT_COMMITTER_NAME": "airlock", "GIT_COMMITTER_EMAIL": "airlock@airlock.invalid"}
-    sha = git(root, "commit-tree", tree, "-p", parent, "-m", message, env=identity).strip()
-    git(root, "update-ref", ref, sha)
-    return sha
+    return git(root, "commit-tree", tree, "-p", parent, "-m", message, env=identity).strip()

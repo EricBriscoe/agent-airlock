@@ -1,5 +1,6 @@
 """An append-only record of every run. Each line names the line before it and is signed with the runner's SSH key."""
 
+import fcntl
 import hashlib
 import json
 import subprocess
@@ -27,12 +28,13 @@ def latest(path: Path) -> str:
 def append(path: Path, record: dict[str, Any], key: Path) -> dict[str, Any]:
     """Sign `record` with the private key at `key` and add it to the end of the ledger."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"prev": latest(path), "record": record}
-    signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=_canonical(entry),
-                            capture_output=True, text=True)
-    if signed.returncode:
-        raise RuntimeError(f"could not sign with {key}: {signed.stderr.strip()}")
     with path.open("a") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)  # another run may be ending too
+        entry = {"prev": latest(path), "record": record}
+        signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=_canonical(entry),
+                                capture_output=True, text=True)
+        if signed.returncode:
+            raise RuntimeError(f"could not sign with {key}: {signed.stderr.strip()}")
         file.write(_canonical(entry | {"signature": signed.stdout}) + "\n")
     return record
 

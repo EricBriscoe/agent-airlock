@@ -27,8 +27,9 @@ def _ended(what: str, done: sandbox.Run) -> str:
 
 def run(root: Path, brief: str, agent: str | None, *, key: Path, state: Path, base: str = "HEAD", agent_id: str = "unnamed",
         network: str = "none", secrets: Sequence[str] = (), reviewer: Reviewer | None = None,
-        box: sandbox.Docker | None = None, begin: Callable[[str], None] = lambda stage: None) -> dict[str, Any]:
+        box: sandbox.Docker | None = None, begin: Callable[[str], None] = lambda stage: None) -> tuple[dict[str, Any], str]:
     """Run the `agent` command on a copy of `base`, judge what it changed, and add the signed record to the ledger.
+    Returns that record, and what the agent or the tests printed if they failed.
 
     The agent reads the task from $AIRLOCK_TASK and gets the environment variables named in `secrets`.
     Without an `agent`, the one in the base's `airlock.toml` runs. `begin` is told the name of each stage as it starts.
@@ -38,7 +39,9 @@ def run(root: Path, brief: str, agent: str | None, *, key: Path, state: Path, ba
     unset = [name for name in secrets if name not in os.environ]
     if unset:
         raise ValueError(f"{unset[0]} is not set")
-    commit = repo.git(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+    if not brief.strip():
+        raise ValueError("the task is empty")
+    commit = repo.resolve(root, f"{base}^{{commit}}")
     config = policy.load(repo.read(root, commit, "airlock.toml"))  # the base's rules, whatever the agent writes
     agent = agent or config.agent
     if not agent:
@@ -54,16 +57,19 @@ def run(root: Path, brief: str, agent: str | None, *, key: Path, state: Path, ba
         "seconds": {},
     }
     env = {"AIRLOCK_TASK": brief} | {name: os.environ[name] for name in secrets}
-    record["stage"], record["reason"] = _judge(root, config, brief, agent, record, env, reviewer, box, state / "cache",
+    record["stage"], record["reason"], output = _judge(root, config, brief, agent, record, env, reviewer, box, state / "cache",
                                                 begin)
     record["verdict"] = "accepted" if record["stage"] == "accepted" else "rejected"
-    return ledger.append(state / "ledger.jsonl", record, key)
+    ledger.append(state / "ledger.jsonl", record, key)
+    if "commit" in record:  # only once the record is signed
+        repo.git(root, "update-ref", f"refs/airlock/{record['task']}", record["commit"])
+    return record, output
 
 
 def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: dict[str, Any], env: Mapping[str, str],
            reviewer: Reviewer | None, box: sandbox.Docker, cache: Path,
-           begin: Callable[[str], None]) -> tuple[str, str]:
-    """The stage the change stopped at and why, filling in `record` on the way."""
+           begin: Callable[[str], None]) -> tuple[str, str, str]:
+    """The stage the change stopped at, why, and any output that explains it. Fills in `record` on the way."""
     base, image, seconds = record["base"], record["image"], record["seconds"]
     with tempfile.TemporaryDirectory() as scratch:
         work, clean = Path(scratch, "work"), Path(scratch, "clean")
@@ -71,18 +77,18 @@ def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: di
         done = box.run(image, agent, work, env=env, network=record["agent"]["network"], timeout=config.timeout)
         seconds["agent"] = round(done.seconds, 2)
         if done.exit != 0:
-            return "agent", _ended("the agent", done)
-        tree = record["tree"] = repo.snapshot(root, work)
+            return "agent", _ended("the agent", done), done.output  # not in the record: it may hold a secret
+        tree = record["tree"] = repo.snapshot(root, base, work)
         record["changed"] = repo.changed(root, base, tree)
         if not record["changed"]:
-            return "agent", "the agent changed nothing"
+            return "agent", "the agent changed nothing", done.output
 
         begin("policy")
         record["changed_lines"] = repo.changed_lines(root, base, tree)
         record["policy"] = policy.violations(config, record["changed"], repo.binary(root, base, tree),
                                              record["changed_lines"])
         if record["policy"]:
-            return "policy", record["policy"][0]
+            return "policy", record["policy"][0], ""
 
         begin("tests")
         # The same image, command and tree give the same result, so each combination is tested once.
@@ -100,7 +106,7 @@ def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: di
                 saved.write_text(json.dumps(tests))
         record["tests"] = tests
         if tests["exit"] != 0:
-            return "tests", _ended("the tests", sandbox.Run(tests["exit"], "", 0))
+            return "tests", _ended("the tests", sandbox.Run(tests["exit"], "", 0)), tests["output_tail"]
 
     if reviewer:
         begin("review")
@@ -109,8 +115,8 @@ def _judge(root: Path, config: policy.Config, brief: str, agent: str, record: di
         seconds["review"] = round(time.monotonic() - started, 2)
         blocking = [finding for finding in record["review"] if finding["severity"] == "blocking"]
         if blocking:
-            return "review", f"{blocking[0]['path']}: {blocking[0]['summary']}"
+            return "review", f"{blocking[0]['path']}: {blocking[0]['summary']}", ""
 
     message = f"{brief.strip().splitlines()[0][:72]}\n\nAirlock-Task: {record['task']}\nAirlock-Agent: {record['agent']['id']}"
-    record["commit"] = repo.commit(root, tree, base, message, f"refs/airlock/{record['task']}", record["agent"]["id"])
-    return "accepted", "every gate passed"
+    record["commit"] = repo.commit(root, tree, base, message, record["agent"]["id"])
+    return "accepted", "every gate passed", ""

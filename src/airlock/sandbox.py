@@ -54,8 +54,9 @@ class Docker:
                                   stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ | env,
                                   timeout=timeout)
         except subprocess.TimeoutExpired:
-            subprocess.run(["docker", "kill", name], capture_output=True)  # ending the client leaves the container running
             return Run(None, "", time.monotonic() - started)
+        finally:  # ending the client, on a time limit or Ctrl-C, leaves the container running
+            subprocess.run(["docker", "kill", name], capture_output=True)
         if done.returncode == 125:  # docker itself failed, which says nothing about the command
             raise RuntimeError(done.stdout.strip())
         return Run(done.returncode, done.stdout, time.monotonic() - started)
