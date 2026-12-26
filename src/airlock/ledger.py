@@ -36,7 +36,7 @@ def sign(text: str, key: Path) -> str:
 
 
 def append(path: Path, record: dict[str, Any], key: Path) -> None:
-    """Sign `record` with the private key at `key` and add it to the end of the ledger."""
+    """Sign `record` with `key` and add it to the end of the ledger."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as file:
         fcntl.flock(file, fcntl.LOCK_EX)  # another run may be ending too
