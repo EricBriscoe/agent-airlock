@@ -1,24 +1,20 @@
-# agent-airlock
+<img src="docs/hero.svg" width="840" alt="agent-airlock. The name runs through an airlock drawn in cross-section. The agent, outside, works on a copy. Its change sits in the open outer door as the hyphen. Inside are rules, tests and review. The inner door, to your repo, is shut.">
 
-Runs one coding-agent task in a throwaway container, tests the result in a second container that has no network, and keeps a signed record of everything that touched the change.
-
-An agent's change is accepted only if it passes three gates in order: the repository's rules, its tests, and optionally a review by Claude. An accepted change becomes a commit under its own ref. Nothing is merged for you.
-
-```
-airlock run --task task.md --agent "$AGENT_COMMAND" --key ~/.ssh/id_ed25519 --review
-```
+Runs one coding-agent task in a throwaway container, tests the result in a second container that has no network, and keeps a signed record of the run, accepted or not. Nothing is merged for you.
 
 ## What happens to a task
 
-| Step | What airlock does | Why |
-| --- | --- | --- |
-| 1. Copy | Writes the files of the base commit into an empty folder, with no `.git` beside them. | The agent cannot touch history, hooks or other branches. |
-| 2. Agent | Runs the agent command on that copy in a container. It reads the task from `$AIRLOCK_TASK`. | One container per task, deleted afterwards. |
-| 3. Capture | Stores the folder as a git tree and diffs it against the base. | From here on the change is identified by a content hash. |
-| 4. Rules | Rejects a change that touches a protected path, changes a binary file, or is over the size limit. | The rules are read from `airlock.toml` at the base commit, so an agent cannot loosen them. |
-| 5. Tests | Writes that tree into a second empty folder and runs the test command there, with no network and no secrets. | What is tested is exactly what would be committed, not what the agent left on disk. |
-| 6. Review | With `--review`, sends the task and the diff to Claude. A blocking finding rejects the change. | The reviewer can only reject. It never rescues a change the earlier gates turned down. |
-| 7. Record | Commits an accepted tree under `refs/airlock/<task>` and appends a signed record, whatever the verdict. | Every run leaves evidence, including the failures. |
+<img src="docs/path.svg" width="840" alt="The agent works outside the airlock. Its change then passes down through three gates: policy, tests and an optional review. A run can be rejected at any of the four, with a reason such as: the agent exited with 3, tests/test_calc.py is protected, the tests exited with 1, or paging.py: drops the last page. A change that passes is accepted and committed at refs/airlock/&lt;task id&gt;, and your branches stay where they are. Every run, rejected or accepted, goes into the signed ledger.">
+
+- The agent's copy has no `.git` beside it, so it cannot touch history, hooks or other branches.
+- What the agent leaves is stored as a git tree. From there on a content hash identifies the change.
+- The policy covers protected paths, binary files and the size of the change. It comes from `airlock.toml` at the base commit, so an agent cannot loosen it.
+- The tests run in a second container, on exactly what would be committed.
+- The review runs only with `--review`. Claude gets the task and the diff, and a blocking finding rejects the change.
+
+Two real runs, with a plain `sed` command as the agent. The first fixes a bug. The second changes the test instead:
+
+<img src="docs/run.svg" width="840" alt="A terminal session. An agent that fixes calc.py gets: accepted, every gate passed. An agent that edits the test instead gets: policy, tests/test_calc.py is protected. Listing the refs then shows the accepted commit at refs/airlock/db42f5351262 and main still at an earlier commit.">
 
 ## Setup
 
@@ -53,17 +49,9 @@ Every command prints one JSON object.
 airlock run --task task.md --agent "sed -i 's/a - b/a + b/' calc.py" --key ~/.ssh/id_ed25519
 ```
 
-The agent is any shell command. It runs in `/work` and its exit code must be 0. For a model-backed agent, use an image that has the agent installed, pass its API key with `--secret NAME`, and give it a Docker network with `--network`. Both apply to the agent's container only.
+The agent is any shell command. It runs in `/work`, reads the task from `$AIRLOCK_TASK`, and must exit with 0. For a model-backed agent, use an image that has the agent installed, pass its API key with `--secret NAME`, and give it a Docker network with `--network`. Both apply to the agent's container only.
 
-Exit code 0 means accepted, 1 rejected, 2 that airlock itself failed. The record says where the change stopped:
-
-| `stage` | `reason`, for example |
-| --- | --- |
-| `agent` | `the agent exited with 3`, `the agent changed nothing` |
-| `policy` | `tests/test_cart.py is protected`, `run.sh is binary` |
-| `tests` | `the tests exited with 1`, `the tests ran past the time limit` |
-| `review` | `account.py: removes the balance check` |
-| `accepted` | `every gate passed` |
+Exit code 0 means accepted, 1 rejected, 2 that airlock itself failed. In the record, `stage` says where the change stopped and `reason` says why. Besides the reasons pictured above, it can be `the agent changed nothing`, `run.sh is binary` or `the tests ran past the time limit`.
 
 ### `airlock verify`
 
