@@ -38,9 +38,9 @@ Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`:
 image = "my-agent"
 agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
 test = "node --test"
-protected = ["*test*", ".github"]      # files the agent may not add or change; * also matches /
 
-# Optional, with their defaults:
+# Optional. Your tests are only protected if you list them. The rest are the defaults:
+protected = ["*test*", ".github"]      # files the agent may not add or change; * also matches /
 max_changed_lines = 400                # added plus removed
 timeout = 600                          # seconds for the agent, and again for the tests
 binary = []                            # binary files it may change, such as "*.png"
@@ -53,7 +53,7 @@ git config airlock.network bridge
 git config --add airlock.secret ANTHROPIC_API_KEY
 ```
 
-`bridge` is Docker's ordinary network, and the secret is the name of a variable set in your shell. Both are settings of your clone, not of `airlock.toml`, so a repository you download can't ask for your credentials.
+`bridge` is Docker's ordinary network, and the secret is the name of a variable you have exported. Both are settings of your clone, not of `airlock.toml`, so a repository you download can't ask for your credentials.
 
 ## Use
 
