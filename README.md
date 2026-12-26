@@ -21,7 +21,7 @@ You need [uv](https://docs.astral.sh/uv/), git, a running Docker, and an SSH key
 uv tool install git+https://github.com/EricBriscoe/agent-airlock
 ```
 
-Build an image that holds your agent and whatever your tests need, since the tests run without a network. For Claude Code and a Node project with no dependencies:
+Build an image that holds your agent and whatever your tests need, since the tests run without a network. Your files are at `/work` in it. For Claude Code and a Node project with no dependencies:
 
 ```
 docker build -t my-agent - <<'END'
@@ -30,13 +30,13 @@ RUN npm install -g @anthropic-ai/claude-code
 END
 ```
 
-Commit an `airlock.toml`, and any later edits to it. The agent finds the task in `$AIRLOCK_TASK`:
+Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`:
 
 ```toml
 image = "my-agent"
 agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
 test = "node --test"
-protected = ["test/*", ".github/*"]    # what the agent may not change
+protected = ["test", ".github"]        # files and folders the agent may not change
 
 # Optional, with their defaults:
 max_changed_lines = 400                # added plus removed
@@ -73,7 +73,7 @@ Write the task in a file and run `airlock run task.md`.
 
 - The agent's copy has no `.git`, and git reads what the agent wrote without your hooks, filters or settings, so nothing it leaves behind runs on your machine before you merge.
 - `airlock.toml` is always protected, so an agent cannot loosen the rules.
-- Both containers run as your user, with no capabilities, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited. They can write only to `/work`, `/tmp`, `/dev/shm` and volumes the image declares, and cannot run programs from `/tmp`.
+- Both containers run as your user, with no capabilities, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited. They can write only to `/work`, `/tmp`, memory under `/dev` and volumes the image declares, and cannot run programs from `/tmp`.
 - The record keeps the last 2,000 characters the tests printed, but nothing the agent printed, since that may hold a secret.
 
 ## Limits
