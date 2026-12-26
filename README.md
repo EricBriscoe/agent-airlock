@@ -15,7 +15,7 @@ A [script](docs/demo.tape) stands in for the coding agent in this recording.
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/), git, a running Docker, and an SSH key file to sign the record of each run: the one git signs commits with, or `~/.ssh/id_ed25519`.
+You need [uv](https://docs.astral.sh/uv/), git, a running Docker, and an SSH key to sign the record of each run: `~/.ssh/id_ed25519`, or the key file git signs your commits with.
 
 ```
 uv tool install git+https://github.com/EricBriscoe/agent-airlock
@@ -30,7 +30,7 @@ RUN npm install -g @anthropic-ai/claude-code
 END
 ```
 
-Commit an `airlock.toml`:
+Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`, and later edits count once you commit them:
 
 ```toml
 image = "my-agent"
@@ -58,9 +58,9 @@ git config --add airlock.secret ANTHROPIC_API_KEY
 Write the task in a file and run `airlock run task.md`.
 
 - `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, Claude also reviews a change that passes its tests.
-- `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also exits 1 unless a run accepted exactly the files now on main.
+- `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also checks that a run accepted exactly the files on main, and exits 1 if none did.
 - `airlock stats` counts where runs stopped and how long each stage takes.
-- `airlock eval` scores the Claude reviewer on six small diffs, four with a planted defect.
+- `airlock eval` scores the Claude reviewer on six built-in diffs, four with a planted defect.
 
 `--review` and `eval` make paid API calls and need `ANTHROPIC_API_KEY`, or a sign-in with the [ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart).
 
@@ -73,16 +73,16 @@ Write the task in a file and run `airlock run task.md`.
 
 - The agent's copy has no `.git`, and git reads what the agent wrote without your hooks, filters or settings, so nothing it leaves behind runs on your machine before you merge.
 - The rules come from the commit, and `airlock.toml` is always protected, so an agent cannot loosen them.
-- Both containers run as your user, with no capabilities, a read-only filesystem outside `/work` and `/tmp`, 2 CPUs, 2 GB of memory and 512 processes.
+- Both containers run as your user, with no capabilities, a read-only filesystem outside `/work` and `/tmp`, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited.
 - The record keeps the last 2,000 characters the tests printed, but nothing the agent printed, since that may hold a secret.
 
 ## Limits
 
-- Passing your tests proves only what they check, and code can cut a test run short. Read the diff before you merge.
+- Passing your tests proves only what they check, and the agent's code can end a test run early so that it looks like a pass. Read the diff before you merge.
 - Containers share the host's kernel. This holds back a careless or misled agent, not a kernel exploit.
-- An agent with a network can send out its copy of the code and the secrets you allowed. Whoever can commit `airlock.toml` chooses the command that gets them, as with a CI workflow.
+- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. Whoever can commit `airlock.toml` chooses the command that gets those secrets, as with a CI workflow.
 - The reviewer reads text the agent wrote and can be talked round. So it runs last and can only reject.
-- New files that `.gitignore` covers are left out of the change without a warning. Submodules are empty in the agent's copy, and Git LFS files are pointers.
+- New files that `.gitignore` covers are left out of the change without a warning. Submodules are empty in the agent's copy and what it writes there is dropped. Git LFS files are pointers.
 - A merge or rebase onto newer commits gives contents that were never tested, so `airlock verify --commit` finds no record of them.
 - A ledger whose newest lines were removed is still valid. To catch that, keep the `latest` hash that `airlock verify` prints and pass it back with `--latest`.
 
