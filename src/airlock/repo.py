@@ -23,12 +23,12 @@ def resolve(root: Path, name: str, kind: str) -> str:
     return git(root, "rev-parse", "--verify", f"{name}^{{{kind}}}", failure=f"no such commit: {name}").strip()
 
 
-def setting(root: Path, *query: str) -> list[str]:
-    """What `git config` answers, one value a line. Nothing when it is not set."""
+def setting(root: Path, *query: str) -> str:
+    """What `git config` answers, or nothing when it is not set."""
     try:
-        return git(root, "config", *query).splitlines()
+        return git(root, "config", *query).strip()
     except RuntimeError:
-        return []
+        return ""
 
 
 @contextmanager

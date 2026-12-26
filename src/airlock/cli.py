@@ -21,13 +21,14 @@ def _root() -> Path:
 
 
 def _key(root: Path) -> Path:
-    """The SSH key git signs commits with, or else the usual one."""
-    signs_with_ssh = repo.setting(root, "--get", "gpg.format") == ["ssh"]
-    configured = repo.setting(root, "--type=path", "--get", "user.signingkey") if signs_with_ssh else []
-    path = Path("".join(configured) or Path.home() / ".ssh" / "id_ed25519")
-    if not path.is_file():
-        raise ValueError(f"no SSH key file at {path}: make one with ssh-keygen -t ed25519")
-    return path
+    """The SSH key file git signs commits with, or else the usual one."""
+    configured = root / repo.setting(root, "--type=path", "--get", "user.signingkey")
+    if repo.setting(root, "--get", "gpg.format") == "ssh" and configured.is_file():
+        return configured
+    usual = Path.home() / ".ssh" / "id_ed25519"
+    if not usual.is_file():
+        raise ValueError(f"no SSH key at {usual}: make one with ssh-keygen -t ed25519")
+    return usual
 
 
 def _reviewer() -> pipeline.Reviewer:
@@ -54,8 +55,8 @@ def _run(args: argparse.Namespace) -> Result:
     root, screen = _root(), _Screen()
     # Only this clone's own settings count: a file in the repository, or a global setting, could hand your
     # credentials to the code of any repository you happen to run.
-    network = "".join(repo.setting(root, "--local", "--get", "airlock.network")) or "none"
-    secrets = repo.setting(root, "--local", "--get-all", "airlock.secret")
+    network = repo.setting(root, "--local", "--get", "airlock.network") or "none"
+    secrets = repo.setting(root, "--local", "--get-all", "airlock.secret").splitlines()
     try:
         record, output = pipeline.run(
             root, Path(args.task).read_text(), args.agent, key=_key(root), network=network, secrets=secrets,
@@ -71,8 +72,8 @@ def _run(args: argparse.Namespace) -> Result:
 
 def _verify(args: argparse.Namespace) -> Result:
     root = _root()
-    signer = Path(args.signer) if args.signer else _key(root)
-    records, latest = ledger.verify(pipeline.ledger_path(root), signer if signer.suffix == ".pub" else Path(f"{signer}.pub"))
+    signer = Path(args.signer or f"{str(_key(root)).removesuffix('.pub')}.pub")
+    records, latest = ledger.verify(pipeline.ledger_path(root), signer)
     if args.latest not in (None, latest):
         raise ValueError("the newest line is not the expected one")
     result = {"records": len(records), "latest": latest}
@@ -86,7 +87,7 @@ def _verify(args: argparse.Namespace) -> Result:
 def _stats(args: argparse.Namespace) -> Result:
     records = ledger.read(pipeline.ledger_path(_root()))
     stopped = Counter(record["stage"] for record in records if record["verdict"] == "rejected")
-    seconds = {stage: [record[stage]["seconds"] for record in records if "seconds" in record.get(stage, {})]
+    seconds = {stage: [record[stage]["seconds"] for record in records if stage in record]
                for stage in ("agent", "tests", "review")}
     return 0, {
         "runs": len(records),
@@ -131,7 +132,7 @@ def _summary(result: dict[str, Any]) -> str:
     elif result["verdict"] == "accepted":
         text = f"\nAccepted. To merge it:\n\n  git merge refs/airlock/{result['id']}"
     else:
-        text = f"\nRejected: {result['reason']}\n\n{indent(result['output'][-2000:], '  ')}".rstrip()
+        text = f"\nRejected: {result['reason'][:2000]}\n\n{indent(result['output'][-2000:], '  ')}".rstrip()
     # The agent may have chosen these words, so they must not be able to steer the terminal.
     return "".join(char if char.isprintable() or char in "\n\t" else "?" for char in text)
 

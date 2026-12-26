@@ -48,7 +48,7 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
     exit = None
     try:
         start = subprocess.run(argv(name, image, command, workdir, list(env), network), capture_output=True, text=True,
-                               env=os.environ | env)
+                               env=os.environ | env, start_new_session=True)  # so Ctrl-C does not stop it halfway
         if start.returncode:
             raise RuntimeError(start.stderr.strip())
         try:

@@ -70,7 +70,7 @@ def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
             check = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", "runner", "-n", NAMESPACE,
                                     "-s", str(signature)], input=_canonical(entry), capture_output=True, text=True)
             if check.returncode:
-                raise ValueError(f"line {number}: changed, or signed with another key")
+                raise ValueError(f"line {number}: changed, or signed with a key that is not in {signer}")
             records.append(entry["record"])
             prev = sha256(line)
     return records, prev

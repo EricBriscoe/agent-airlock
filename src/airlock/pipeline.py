@@ -42,7 +42,7 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
     for name in secrets:
         if not os.environ.get(name):
             raise ValueError(f"{name} is not set")
-    base = repo.resolve(root, "HEAD", "commit")
+    base = repo.git(root, "rev-parse", "--verify", "HEAD", failure="the repository has no commits yet").strip()
     config = rules.load(repo.git(root, "show", f"{base}:airlock.toml",
                                  failure="airlock.toml is not in the current commit: commit it first"))
     command = agent or config.agent
@@ -69,7 +69,10 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
             if done.exit != 0:
                 raise Rejected("agent", _ended("the agent", done.exit), done.output)
             _check_files(work)
-            tree = record["tree"] = repo.snapshot(root, base, work)
+            try:
+                tree = record["tree"] = repo.snapshot(root, base, work)
+            except RuntimeError as error:
+                raise Rejected("agent", f"git cannot store what the agent left: {error}") from None
             record["changed"] = repo.changed(root, base, tree)
             if not record["changed"]:
                 raise Rejected("agent", "the agent changed nothing", done.output)
@@ -95,7 +98,7 @@ def _check_files(work: Path) -> None:
         if os.path.lexists(Path(folder, ".git")):  # git would obey its settings and leave out its files
             raise Rejected("agent", f"the agent left a git repository in {os.path.relpath(folder, work)}")
         for path in (Path(folder, name) for name in files):
-            if not path.is_symlink() and not (path.is_file() and os.access(path, os.R_OK)):
+            if not os.path.islink(path) and not (os.path.isfile(path) and os.access(path, os.R_OK)):
                 raise Rejected("agent", f"the agent left {path.relative_to(work)}, which is not a readable file")
 
 
@@ -115,7 +118,7 @@ def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], 
         done = sandbox.run(record["image"], config.test, work, timeout=config.timeout)
     record["tests"] = {"exit": done.exit, "output_tail": done.output[-2000:], "seconds": round(done.seconds, 2)}
     if done.exit != 0:
-        raise Rejected("tests", _ended("the tests", done.exit), record["tests"]["output_tail"])
+        raise Rejected("tests", _ended("the tests", done.exit), done.output)
 
     if reviewer:
         begin("review")
