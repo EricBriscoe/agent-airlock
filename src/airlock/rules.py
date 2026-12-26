@@ -4,6 +4,7 @@ import os
 import tomllib
 from collections.abc import Collection, Mapping, Sequence
 from fnmatch import fnmatchcase
+from unicodedata import normalize
 
 from pydantic import BaseModel, PositiveInt, ValidationError
 
@@ -35,10 +36,10 @@ def violations(config: Config, changed: Mapping[str, int | None], links: Collect
     """
     def matches(path: str, patterns: Sequence[str]) -> bool:
         # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` are the same.
-        # Case is ignored, because a Mac puts `Tests/a` and `tests/a` in the same place.
-        rooted = [os.path.normpath("/" + pattern.lstrip("/")).casefold() for pattern in patterns]
+        # Case, and how an accent is encoded, are ignored because a Mac puts `Tests/a` and `tests/a` in the same place.
+        rooted = [normalize("NFC", os.path.normpath("/" + pattern.lstrip("/"))).casefold() for pattern in patterns]
         plain = [pattern.replace("**/", "*").replace("[", "[[]") for pattern in rooted]
-        return any(fnmatchcase(f"/{path}".casefold(), pattern) for pattern in plain)
+        return any(fnmatchcase(normalize("NFC", f"/{path}").casefold(), pattern) for pattern in plain)
 
     # `airlock.toml` holds these rules, and `.gitattributes` can change what git writes to disk for a protected file.
     protected = ["airlock.toml", "*.gitattributes", *config.protected]

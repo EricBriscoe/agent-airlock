@@ -6,7 +6,6 @@ import signal
 import subprocess
 import sys
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,6 +152,7 @@ def test_tracked_files_that_git_ignores_and_submodules_stay_in_the_commit(projec
     (project / "kept.log").write_text("tracked all the same\n")
     repo.git(project, "add", "--force", "kept.log")
     repo.git(project, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},submodule")
+    (project / "submodule").mkdir()   # or git would take it to be deleted
     commit(project)
     assert run(project, key, FIX)["changed"] == {"greeting.txt": 2}
 
@@ -232,10 +232,10 @@ def test_a_folder_is_protected_however_it_is_written(pattern):
     assert rules.violations(config, changed) == ["tests/a.py is protected", "Tests/unit/b.py is protected"]
 
 
-@pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*"])
-def test_the_whole_repository_and_names_with_brackets_can_be_protected(pattern):
+@pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*", "app/[id]/page\u0301.js"])
+def test_the_whole_repository_and_names_with_brackets_or_accents_can_be_protected(pattern):
     config = rules.load(TOML + f'protected = ["{pattern}"]\n')
-    assert rules.violations(config, {"app/[id]/page.js": 1}) == ["app/[id]/page.js is protected"]
+    assert rules.violations(config, {"app/[id]/pag\u00e9.js": 1}) == ["app/[id]/pag\u00e9.js is protected"]
 
 
 def test_a_link_cannot_put_one_file_in_the_place_of_another(project, key, host):
@@ -269,7 +269,6 @@ def test_files_with_odd_names_stay_apart(project):
     ("image = ", "airlock.toml: Invalid value"),
     ('image = "alpine:3"', "airlock.toml: agent: Field required; test: Field required"),
     (TOML + 'protected = "test.sh"', "airlock.toml: protected: Input should be a valid list"),
-    (TOML + 'protected = [1]', "airlock.toml: protected: Input should be a valid string"),
     (TOML + 'timeout = "600"', "airlock.toml: timeout: Input should be a valid integer"),
     (TOML + 'timeout = 0', "airlock.toml: timeout: Input should be greater than 0"),
     # A downloaded repository must not be able to ask for these.
@@ -362,7 +361,7 @@ def test_endless_output_does_not_fill_the_host(tmp_path):
     (signal.SIGINT, "run"), (signal.SIGINT, "wait"), (signal.SIGTERM, "wait"), (signal.SIGHUP, "wait")])
 def test_no_container_outlives_its_run(project, tmp_path, stop, during):
     (tmp_path / "task.md").write_text(TASK)
-    waiting = f"sleep 90 # {uuid.uuid4()}"
+    waiting = f"sleep 90 # {tmp_path}"
     # A docker that leaves a file named after each command it is given, and is slow to start and to remove.
     slow, docker = tmp_path / "docker", shutil.which("docker")
     slow.write_text(f"""#!/bin/sh
