@@ -38,7 +38,7 @@ Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`:
 image = "my-agent"
 agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
 test = "node --test"
-protected = ["*test*", ".github"]      # files the agent may not change; * also matches /
+protected = ["*test*", ".github"]      # files the agent may not add or change; * also matches /
 
 # Optional, with their defaults:
 max_changed_lines = 400                # added plus removed
@@ -74,7 +74,7 @@ Write the task in a file and run `airlock run task.md`.
 </picture>
 
 - The agent's copy has no `.git`, and git reads what the agent wrote without your hooks, filters or settings, so nothing it leaves behind runs on your machine before you merge.
-- `airlock.toml` is always protected, so an agent cannot loosen the rules.
+- `airlock.toml` and every `.gitattributes` are always protected. The first holds the rules, and the second can change what git writes to disk for a protected file.
 - Both containers run as your user, with no capabilities, 2 CPUs, 2 GB of memory and 512 processes. Disk use is not limited, nor is the time git takes to read what the agent left. They can write only to `/work`, `/tmp`, memory under `/dev` and volumes the image declares.
 - The record keeps the last 2,000 characters the tests printed, but nothing the agent printed, since that may hold a secret. A terminal shows it if the agent fails.
 
