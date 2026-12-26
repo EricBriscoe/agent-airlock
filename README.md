@@ -21,12 +21,14 @@ On macOS or Linux, you need [uv](https://docs.astral.sh/uv/), git, a running Doc
 uv tool install git+https://github.com/EricBriscoe/agent-airlock
 ```
 
-Build an image that holds your agent and whatever your tests need, since the tests run without a network. Install it all for every user, not just root. Your files are mounted at `/work`, which hides whatever the image has there, so put dependencies elsewhere: Node also looks in `/node_modules`. For Claude Code and a Node project with no dependencies:
+Build an image that holds your agent and whatever your tests need, since the tests run without a network. Install it all for every user, not just root. Your files are mounted at `/work`, which hides whatever the image has there, so dependencies go elsewhere. For Claude Code and a Node project:
 
 ```
-docker build -t my-agent - <<'END'
+docker build -t my-agent -f - . <<'END'
 FROM node:22
 RUN npm install -g @anthropic-ai/claude-code
+COPY package.json package-lock.json /deps/
+RUN cd /deps && npm ci && mv node_modules /
 END
 ```
 
@@ -36,7 +38,7 @@ Commit an `airlock.toml`. The agent finds the task in `$AIRLOCK_TASK`:
 image = "my-agent"
 agent = 'claude -p "$AIRLOCK_TASK" --permission-mode acceptEdits'
 test = "node --test"
-protected = ["*test*", ".github"]      # files and folders the agent may not change; * also matches /
+protected = ["*test*", ".github"]      # files the agent may not change; * also matches /
 
 # Optional, with their defaults:
 max_changed_lines = 400                # added plus removed
