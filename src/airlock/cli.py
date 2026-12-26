@@ -21,10 +21,10 @@ def _root() -> Path:
 
 
 def _key(root: Path) -> Path:
-    """The private half of the SSH key git signs commits with, or else of the usual one."""
+    """The key file git signs commits with, or else ~/.ssh/id_ed25519. The private half may be only in ssh-agent."""
     key = repo.setting(root, "--type=path", "--get", "user.signingkey")
     if repo.setting(root, "--get", "gpg.format") != "ssh" or not key or key.startswith(("ssh-", "key::")):
-        key = str(Path.home() / ".ssh" / "id_ed25519")  # nothing set, or a key itself and not the file it is in
+        key = str(Path.home() / ".ssh" / "id_ed25519")  # not set, or not a file
     if not (root / key).is_file():
         raise ValueError(f"no SSH key at {root / key}: make one with ssh-keygen -t ed25519")
     return root / key.removesuffix(".pub")
@@ -112,7 +112,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--agent", help="command that makes the change, instead of `agent` in airlock.toml")
     run.add_argument("--review", action="store_true", help="have Claude review a change that passes its tests")
 
-    verify = commands.add_parser("verify", help="check that the ledger was not tampered with")
+    verify = commands.add_parser("verify", help="check that the ledger's lines are signed and in order")
     verify.set_defaults(handler=_verify)
     verify.add_argument("--signer", help="file of SSH public keys the records may be signed with; default is yours")
     verify.add_argument("--latest", metavar="HASH", help="fail unless the line with this hash, `latest` in an earlier check, is still there")
