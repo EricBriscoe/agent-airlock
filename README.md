@@ -62,9 +62,8 @@ Write the task in a file and run `airlock run task.md`.
 - `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, Claude also reviews a change that passes its tests.
 - `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also checks that a run accepted exactly the files on main, and exits 1 if none did. Only the agent's change was judged, not what was there before.
 - `airlock stats` counts where runs stopped and how long each stage takes.
-- `airlock eval` scores the Claude reviewer on six built-in diffs, four with a planted defect.
 
-`--review` and `eval` make paid API calls and need `ANTHROPIC_API_KEY`, or a sign-in with the [ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart).
+`--review` makes paid API calls and needs `ANTHROPIC_API_KEY`, or a sign-in with the [ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart).
 
 ## What one run does
 

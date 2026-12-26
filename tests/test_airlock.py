@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from airlock import cli, evals, ledger, pipeline, repo, review, rules, sandbox
+from airlock import cli, ledger, pipeline, repo, review, rules, sandbox
 
 FIX = "echo hello > greeting.txt"
 WRONG = "echo howdy > greeting.txt"
@@ -521,7 +521,7 @@ def test_stats_summarise_where_runs_stopped(airlock):
         "median_seconds": {"agent": 0.1, "tests": 0.1}})
 
 
-# --- The reviewer and its evals ----------------------------------------------
+# --- The reviewer ------------------------------------------------------------
 
 def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
     sent = {}
@@ -539,17 +539,3 @@ def test_the_claude_reviewer_sends_the_diff_and_returns_findings(monkeypatch):
     client.models.retrieve = lambda model: 1 / 0
     with pytest.raises(RuntimeError, match="no access to Claude: set ANTHROPIC_API_KEY or run ant auth login"):
         review.claude()
-
-
-def test_the_eval_scores_caught_defects_and_false_alarms():
-    def passed(reviewer):
-        report = evals.run(reviewer)
-        assert report["passed"] == sum(result["passed"] for result in report["results"])
-        return {result["case"] for result in report["results"] if result["passed"]}
-
-    defects = {case.diff: case.defect for case in evals.CASES if case.defect}
-    sound = {case.name for case in evals.CASES if not case.defect}
-    block = lambda path: [{"severity": "blocking", "path": path, "summary": "found"}]
-    assert passed(lambda task, diff: block(defects[diff]) if diff in defects else []) == {c.name for c in evals.CASES}
-    assert passed(lambda task, diff: []) == sound
-    assert passed(lambda task, diff: block("elsewhere.py")) == set()

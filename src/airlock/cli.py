@@ -11,7 +11,7 @@ from statistics import median
 from textwrap import indent, shorten
 from typing import Any
 
-from . import evals, ledger, pipeline, repo
+from . import ledger, pipeline, repo
 
 Result = tuple[int, dict[str, Any]]  # exit code and what to print
 
@@ -98,11 +98,6 @@ def _stats(args: argparse.Namespace) -> Result:
     }
 
 
-def _eval(args: argparse.Namespace) -> Result:
-    report = evals.run(_reviewer())
-    return int(report["passed"] != report["cases"]), report
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock", description="Run coding agents in containers and gate what they change.")
     parser.set_defaults(terminal=False)
@@ -122,9 +117,6 @@ def _parser() -> argparse.ArgumentParser:
 
     stats = commands.add_parser("stats", help="count where runs stopped and how long each stage took")
     stats.set_defaults(handler=_stats)
-
-    evaluate = commands.add_parser("eval", help="score the reviewer on planted defects and sound changes")
-    evaluate.set_defaults(handler=_eval)
     return parser
 
 
