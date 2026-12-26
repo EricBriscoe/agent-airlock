@@ -57,13 +57,13 @@ git config --add airlock.secret CLAUDE_CODE_OAUTH_TOKEN
 
 `bridge` is Docker's ordinary network. Both settings belong to your clone, not to `airlock.toml`, so a repository you download can't ask for your credentials. Any agent that reads a key or token works this way: name `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or its own variable.
 
-For Codex with your ChatGPT plan, name `CODEX_AUTH` and run `export CODEX_AUTH="$(jq '.tokens.refresh_token = ""' ~/.codex/auth.json)"`. That copies your sign-in without the part that renews it, so a run can't use that up. The copy expires after some days: when Codex reports 401, use it once yourself and export again. OpenAI says not to use a ChatGPT sign-in in CI for public repositories.
+For Codex with your ChatGPT plan, name `CODEX_AUTH` and run `export CODEX_AUTH="$(jq '.tokens.refresh_token = ""' ~/.codex/auth.json)"`. That copies your sign-in without the part that renews it, so a run can't use that up. The copy expires after some days: when Codex reports 401, use it once yourself and export again. OpenAI says not to use a ChatGPT sign-in in CI for public repositories. With an API key, start the command at `codex exec`.
 
 ## Use
 
 Write the task in a file and run `airlock run task.md`.
 
-- `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, the agent runs once more to review a change that passed, from the task and the diff alone.
+- `airlock run` exits 0 if the change was accepted, 1 if rejected and 2 if airlock itself failed. When piped, it prints the whole record as JSON. With `--review`, the agent command runs once more to review a change that passed, with only the task and the diff in `/work`.
 - `airlock verify` checks the ledger, the signed log of every verdict, for lines that were changed, reordered or signed with another key. With `--commit main` it also checks that a run accepted exactly the files on main, and exits 1 if none did. Only the agent's change was judged, not what was there before, and merging or rebasing onto newer commits gives contents that no run accepted.
 - `airlock stats` counts where runs stopped and how long each stage takes.
 
@@ -83,7 +83,7 @@ Write the task in a file and run `airlock run task.md`.
 
 - Passing your tests proves only what they check, and the agent's code can end a test run early so that it looks like a pass. A reviewer can be talked round by text in the change. Read the diff before you merge.
 - Containers share the host's kernel. This holds back a careless or misled agent, not a kernel exploit.
-- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. It can also write them into its change or its review, and so into the commit or the record. Whoever has a plan's token can use the plan until it expires. Whoever can commit `airlock.toml` chooses the command that gets those secrets, as with a CI workflow. Docker also passes any proxy set in `~/.docker/config.json` to every container.
+- An agent with a network can send out its copy of the code and the secrets you allowed, and reach services on your machine. It can also write them into its change or its review, and so into the commit or the record. Whoever has a plan's token can use the plan until it expires. Whoever can commit `airlock.toml` chooses the command that gets those secrets and does the review, as with a CI workflow. Docker also passes any proxy set in `~/.docker/config.json` to every container.
 - New files that `.gitignore` covers are left out of the change without a warning. Submodules are empty in the agent's copy and what it writes there is dropped. Git LFS files are pointers. On a Mac, a rename that only changes case is lost.
 - A ledger whose newest lines were removed is still valid. To catch that, keep the `latest` hash that `airlock verify` prints and pass it back with `--latest`.
 
