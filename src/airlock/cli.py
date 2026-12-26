@@ -127,13 +127,18 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _summary(result: dict[str, Any]) -> str:
+    def line(text: str) -> str:  # one line, so that the name of a file cannot add its own verdict
+        return " ".join(text[:2000].split())
+
     if "error" in result:
         text = f"airlock failed: {result['error']}"
-    elif result["verdict"] == "accepted":
-        text = f"\nAccepted. To merge it:\n\n  git merge refs/airlock/{result['id']}"
     else:
-        reason = " ".join(result["reason"][:2000].split())  # on one line, so that a file name cannot add its own verdict
-        text = f"\nRejected: {reason}\n\n{indent(result['output'][-2000:], '  ')}".rstrip()
+        text = "".join(f"\nNote: {line(finding['path'] + ': ' + finding['summary'])}\n"
+                       for finding in result.get("review", {}).get("findings", []) if finding["severity"] == "note")
+        if result["verdict"] == "accepted":
+            text += f"\nAccepted. To merge it:\n\n  git merge refs/airlock/{result['id']}"
+        else:
+            text += f"\nRejected: {line(result['reason'])}\n\n{indent(result['output'][-2000:], '  ')}".rstrip()
     # The agent may have chosen these words, so they must not be able to steer the terminal.
     return "".join(char if char.isprintable() or char in "\n\t" else "?" for char in text)
 

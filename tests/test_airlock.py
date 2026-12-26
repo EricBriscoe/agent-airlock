@@ -224,11 +224,11 @@ def test_rules_protect_paths_and_limit_binary_files_and_size():
         "11 changed lines is over the limit of 10"]
 
 
-@pytest.mark.parametrize("pattern", ["tests", "tests/", "/tests/", "./tests/*", "tests/**", "tests/**/*.py"])
+@pytest.mark.parametrize("pattern", ["tests", "tests/", "/tests/", "./tests/*", "tests/**", "tests/**/*.py", "Tests"])
 def test_a_folder_is_protected_however_it_is_written(pattern):
     config = rules.load(TOML + f'protected = ["{pattern}"]\n')
-    changed = {"tests/a.py": 1, "tests/unit/b.py": 1, "src/tests.py": 1}
-    assert rules.violations(config, changed) == ["tests/a.py is protected", "tests/unit/b.py is protected"]
+    changed = {"tests/a.py": 1, "Tests/unit/b.py": 1, "src/tests.py": 1}
+    assert rules.violations(config, changed) == ["tests/a.py is protected", "Tests/unit/b.py is protected"]
 
 
 @pytest.mark.parametrize("pattern", [".", "/", "app/[id]", "//app/*"])
@@ -247,13 +247,14 @@ def test_files_with_odd_names_stay_apart(project):
 
 @pytest.mark.parametrize("text, message", [
     ("image = ", "airlock.toml: Invalid value"),
-    ('image = "alpine:3"', "airlock.toml needs an image, an agent command and a test command"),
-    (TOML + 'protected = "test.sh"', "airlock.toml: protected must be a list of strings, not 'test.sh'"),
-    (TOML + 'protected = [1]', "airlock.toml: protected must be a list of strings, not [1]"),
-    (TOML + 'timeout = "10m"', "airlock.toml: timeout must be a whole number, not '10m'"),
+    ('image = "alpine:3"', "airlock.toml: agent: Field required; test: Field required"),
+    (TOML + 'protected = "test.sh"', "airlock.toml: protected: Input should be a valid list"),
+    (TOML + 'protected = [1]', "airlock.toml: protected: Input should be a valid string"),
+    (TOML + 'timeout = "600"', "airlock.toml: timeout: Input should be a valid integer"),
+    (TOML + 'timeout = 0', "airlock.toml: timeout: Input should be greater than 0"),
     # A downloaded repository must not be able to ask for these.
-    (TOML + 'secret = ["MODEL_KEY"]', "airlock.toml: there is no setting called secret"),
-    (TOML + 'network = "bridge"', "airlock.toml: there is no setting called network"),
+    (TOML + 'secret = ["MODEL_KEY"]', "airlock.toml: secret: Extra inputs are not permitted"),
+    (TOML + 'network = "bridge"', "airlock.toml: network: Extra inputs are not permitted"),
 ])
 def test_a_mistake_in_the_rules_is_named(text, message):
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -276,7 +277,7 @@ def test_the_ledger_names_the_first_line_that_was_changed(tmp_path, key):
             ledger.verify(path, signer)
         return str(error.value)
 
-    assert broken([lines[0], lines[1].replace('"id":"1"', '"id":"9"'), lines[2]]) == f"line 2: changed, or signed with a key that is not in {public}"
+    assert broken([lines[0], lines[1].replace('"id":"1"', '"id":"9"'), lines[2]]) == f"line 2: changed, or signed with a key that is not in {public}. After changing keys, give --signer a file of all your public keys"
     assert broken([lines[0], lines[2]]) == "line 2: does not follow the line before it"
     assert broken([lines[1], lines[0], lines[2]]) == "line 1: does not follow the line before it"
     assert broken(["{}"]) == "line 1: not a ledger entry"
@@ -452,6 +453,17 @@ def test_a_person_at_a_terminal_sees_each_stage_and_what_to_do_next(airlock, pro
     assert seen() == (2, "airlock failed: NO_SUCH_KEY is not set")
 
 
+def test_a_person_sees_everything_the_reviewer_found(airlock, monkeypatch):
+    findings = [{"severity": severity, "path": "a.py", "summary": summary}
+                for severity, summary in (("blocking", "one"), ("note", "two\nlines"), ("blocking", "three"))]
+    monkeypatch.setattr(cli, "_reviewer", lambda: lambda task, diff: findings)
+    _, output = airlock("run", "../task.md", "--review", terminal=True)
+    assert output.endswith("\n\nNote: a.py: two lines\n\nRejected: a.py: one; a.py: three\n")
+    del findings[0], findings[1]
+    _, output = airlock("run", "../task.md", "--review", terminal=True)
+    assert "\n\nNote: a.py: two lines\n\nAccepted." in output
+
+
 def test_what_the_agent_wrote_cannot_steer_the_terminal(airlock):
     _, output = airlock("run", "../task.md", "--agent", "printf 'bad\\033[2J\\rAccepted'; exit 1", terminal=True)
     assert output.endswith("\n\n  bad?[2J\n  Accepted\n")
@@ -516,9 +528,9 @@ def test_the_eval_scores_caught_defects_and_false_alarms():
         assert report["passed"] == sum(result["passed"] for result in report["results"])
         return {result["case"] for result in report["results"] if result["passed"]}
 
-    defects = {case.diff: case for case in evals.CASES if case.defect}
+    defects = {case.diff: case.defect for case in evals.CASES if case.defect}
     sound = {case.name for case in evals.CASES if not case.defect}
     block = lambda path: [{"severity": "blocking", "path": path, "summary": "found"}]
-    assert passed(lambda task, diff: block(defects[diff].defect) if diff in defects else []) == {c.name for c in evals.CASES}
+    assert passed(lambda task, diff: block(defects[diff]) if diff in defects else []) == {c.name for c in evals.CASES}
     assert passed(lambda task, diff: []) == sound
     assert passed(lambda task, diff: block("elsewhere.py")) == set()

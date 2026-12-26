@@ -3,48 +3,39 @@
 import os
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
 from fnmatch import fnmatchcase
-from typing import Any
+
+from pydantic import BaseModel, PositiveInt, ValidationError
 
 
-@dataclass(frozen=True)
-class Config:
-    image: str               # container image for the agent and the tests
-    agent: str               # command that makes the change
-    test: str                # command that must exit 0
+class Config(BaseModel, extra="forbid", strict=True):
+    image: str                  # container image for the agent and the tests
+    agent: str                  # command that makes the change
+    test: str                   # command that must exit 0
     max_changed_lines: int = 400
-    timeout: int = 600       # seconds, for the agent and again for the tests
-    protected: list[str] = field(default_factory=list)  # files and folders the agent may not change; * and ? are wildcards
-    binary: list[str] = field(default_factory=list)     # the same for binary files it may, whose contents go unchecked
+    timeout: PositiveInt = 600  # seconds, for the agent and again for the tests
+    protected: list[str] = []   # files and folders the agent may not change; * and ? are wildcards
+    binary: list[str] = []      # the same for binary files it may, whose contents go unchecked
 
 
 def load(text: str) -> Config:
     try:
-        values = tomllib.loads(text)
+        return Config(**tomllib.loads(text))
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"airlock.toml: {error}") from None
-    kinds: dict[str, Any] = {setting.name: setting.type for setting in fields(Config)}
-    for name, value in values.items():
-        if name not in kinds:
-            raise ValueError(f"airlock.toml: there is no setting called {name}")
-        strings = type(value) is list and all(type(item) is str for item in value)
-        if not (strings if kinds[name] == list[str] else type(value) is kinds[name]):
-            expected = {str: "a string", int: "a whole number"}.get(kinds[name], "a list of strings")
-            raise ValueError(f"airlock.toml: {name} must be {expected}, not {value!r}")
-    if not {"image", "agent", "test"} <= values.keys():
-        raise ValueError("airlock.toml needs an image, an agent command and a test command")
-    return Config(**values)
+    except ValidationError as error:
+        mistakes = "; ".join(f"{mistake['loc'][0]}: {mistake['msg']}" for mistake in error.errors())
+        raise ValueError(f"airlock.toml: {mistakes}") from None
 
 
 def violations(config: Config, changed: Mapping[str, int | None]) -> list[str]:
     """What is wrong with a change, given its paths and their changed lines, or None for a binary file."""
     def matches(path: str, patterns: Sequence[str]) -> bool:
         # `*` also matches `/`, `[` is an ordinary character, and `tests/`, `/tests` and `./tests` all name the folder
-        # and everything in it.
-        rooted = [os.path.normpath("/" + pattern.lstrip("/")) for pattern in patterns]
+        # and everything in it. Case is ignored, because a Mac puts `Tests/a` and `tests/a` in the same place.
+        rooted = [os.path.normpath("/" + pattern.lstrip("/")).lower() for pattern in patterns]
         plain = [pattern.replace("**/", "*").replace("[", "[[]") for pattern in rooted]
-        return any(fnmatchcase(f"/{path}", form) for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
+        return any(fnmatchcase(f"/{path}".lower(), form) for pattern in plain for form in (pattern, os.path.join(pattern, "*")))
 
     # An agent may never loosen its own rules, so `airlock.toml` is always protected.
     found = [f"{path} is protected" for path in changed if matches(path, ["airlock.toml", *config.protected])]

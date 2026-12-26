@@ -127,9 +127,9 @@ def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], 
         started = time.monotonic()
         findings = reviewer(task, repo.diff(root, base, tree))
         record["review"] = {"findings": findings, "seconds": round(time.monotonic() - started, 2)}
-        for finding in findings:
-            if finding["severity"] == "blocking":
-                raise Rejected("review", f"{finding['path']}: {finding['summary']}")
+        blocking = [f"{finding['path']}: {finding['summary']}" for finding in findings if finding["severity"] == "blocking"]
+        if blocking:
+            raise Rejected("review", "; ".join(blocking))
 
 
 def _ended(what: str, exit: int | None) -> str:
