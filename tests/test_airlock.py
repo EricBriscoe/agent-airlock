@@ -114,7 +114,7 @@ def test_a_change_is_rejected_at_the_first_gate_it_fails(project, key, anywhere,
 
 
 def test_a_change_is_not_offered_until_its_record_is_signed(project, key, host):
-    with pytest.raises(RuntimeError, match="could not sign"):
+    with pytest.raises(RuntimeError, match="could not sign .* ssh-keygen said: "):
         run(project, project / "greeting.txt", FIX)
     assert host == []   # a key that cannot sign is found before the agent has cost anything
     with pytest.raises(RuntimeError, match="could not sign"):
@@ -237,6 +237,16 @@ def test_a_folder_is_protected_however_it_is_written(pattern):
 def test_the_whole_repository_and_names_with_brackets_can_be_protected(pattern):
     config = rules.load(TOML + f'protected = ["{pattern}"]\n')
     assert rules.violations(config, {"app/[id]/page.js": 1}) == ["app/[id]/page.js is protected"]
+
+
+def test_a_link_cannot_put_a_protected_file_in_place(project, key, host):
+    (project / "airlock.toml").write_text(TOML + 'protected = ["config/live/key.yml"]\n')
+    commit(project)
+    for agent, link in (("mkdir c; ln -s c config", "config"), ("mkdir c config; ln -s ../c config/live", "config/live")):
+        record = run(project, key, f"{agent}; echo x > c/key.yml")
+        assert record["reason"] == f"{link} is a link where a protected folder belongs"
+    assert run(project, key, "ln -s greeting.txt other")["verdict"] == "accepted"
+    assert rules.violations(rules.load(TOML + 'protected = ["*/key.yml"]'), {"notes.txt": 1}) == []   # not a link
 
 
 def test_files_with_odd_names_stay_apart(project):
@@ -422,9 +432,10 @@ def test_the_key_is_the_one_git_signs_with_or_else_the_usual_one(airlock, projec
     for signer in (f"{new_key(project.parent / 'other')}.pub", ""):   # empty, as from an unset variable in a script
         assert airlock("verify", "--signer", signer)[0] == 2
     # A mistyped path must not mean signing with some other key.
-    repo.git(project, "config", "user.signingkey", "/no/such/key")
-    code, failure = airlock("run", "../task.md")
-    assert code == 2 and failure["error"].startswith("no SSH key at /no/such/key")
+    for path, error in (("/no/such/key", "no SSH key at /no/such/key"), ("~nobody-here/key", "fatal: failed to expand")):
+        repo.git(project, "config", "user.signingkey", path)
+        code, failure = airlock("run", "../task.md")
+        assert code == 2 and failure["error"].startswith(error)
 
 
 @pytest.mark.parametrize("args, message", [
@@ -452,15 +463,15 @@ def test_a_person_at_a_terminal_sees_each_stage_and_what_to_do_next(airlock, pro
         1, "✗ agent   0.0s\n\nRejected: the agent exited with 3\n\n  log in first")
     monkeypatch.setenv("NO_SUCH_KEY", "")
     repo.git(project, "config", "airlock.secret", "NO_SUCH_KEY")
-    assert seen() == (2, "airlock failed: NO_SUCH_KEY is not set")
+    assert seen() == (2, "airlock failed: NO_SUCH_KEY is not set: export it first")
 
 
 def test_a_person_sees_everything_the_reviewer_found(airlock, monkeypatch):
     findings = [{"severity": severity, "path": "a.py", "summary": summary}
-                for severity, summary in (("blocking", "one"), ("note", "two\nlines"), ("blocking", "three"))]
+                for severity, summary in (("blocking", "one" * 1000), ("note", "two\nlines"), ("blocking", "three"))]
     monkeypatch.setattr(cli, "_reviewer", lambda: lambda task, diff: findings)
     _, output = airlock("run", "../task.md", "--review", terminal=True)
-    assert output.endswith("\n\nNote: a.py: two lines\n\nRejected: a.py: one; a.py: three\n")
+    assert output.endswith(f"\n\nNote: a.py: two lines\n\nRejected: a.py: {'one' * 1000}; a.py: three\n")
     findings[:] = findings[1:2]
     _, output = airlock("run", "../task.md", "--review", terminal=True)
     assert "\n\nNote: a.py: two lines\n\nAccepted." in output
@@ -486,13 +497,15 @@ def test_verify_finds_the_record_behind_a_commit(airlock):
 
 def test_verify_notices_when_the_newest_lines_are_gone(airlock, project):
     airlock("run", "../task.md")
+    _, earlier = airlock("verify")
     airlock("run", "../task.md")
     _, checked = airlock("verify")
-    assert airlock("verify", "--latest", checked["latest"]) == (0, checked)
+    for kept in (earlier["latest"], checked["latest"]):
+        assert airlock("verify", "--latest", kept) == (0, checked)
     path = project / ".git" / "airlock" / "ledger.jsonl"
     path.write_text(path.read_text().splitlines(keepends=True)[0])
     for expected in (checked["latest"], ""):   # empty, as from an unset variable in a script
-        assert airlock("verify", "--latest", expected) == (2, {"error": "the newest line is not the expected one"})
+        assert airlock("verify", "--latest", expected) == (2, {"error": "the line with that hash is gone"})
 
 
 def test_stats_summarise_where_runs_stopped(airlock):

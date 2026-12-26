@@ -20,16 +20,18 @@ def _canonical(value: Any) -> str:
 
 
 def _lines(path: Path) -> list[str]:
-    if not path.exists():
+    lines = path.read_text().splitlines() if path.exists() else []
+    if not lines:
         raise ValueError("no runs recorded yet")
-    return path.read_text().splitlines()
+    return lines
 
 
 def sign(text: str, key: Path) -> str:
     done = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE], input=text,
-                          capture_output=True, text=True, start_new_session=True)  # so it cannot stop to ask for a passphrase
+                          capture_output=True, text=True, start_new_session=True)  # so it cannot ask at the terminal
     if done.returncode:
-        raise RuntimeError(f"could not sign with {key}. If it has a passphrase, run ssh-add first.")
+        raise RuntimeError(f"could not sign with {key}. If it has a passphrase, run ssh-add first. "
+                           f"ssh-keygen said: {done.stderr.strip()}")
     return done.stdout
 
 
@@ -48,13 +50,13 @@ def read(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line)["record"] for line in _lines(path)]
 
 
-def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
+def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], list[str]]:
     """Every record, once each line is shown to follow the one before it and to be signed by a public key in the file `signer`.
 
-    Also returns the hash of the newest line, which covers every line before it. A ledger whose newest lines were
-    removed is still valid, so only comparing that hash with an earlier one shows that they are gone.
+    Also returns the hash of each line, which covers every line before it. A ledger whose newest lines were removed is
+    still valid, so only a hash kept from before, and now missing, shows that they are gone.
     """
-    records, prev = [], ""
+    records, hashes = [], [""]
     with tempfile.TemporaryDirectory() as scratch:
         allowed, signature = Path(scratch, "allowed"), Path(scratch, "signature")
         allowed.write_text("".join(f"runner {key}\n" for key in signer.read_text().splitlines()))
@@ -64,7 +66,7 @@ def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
                 if _canonical(entry) != line:
                     raise ValueError
                 signature.write_text(entry.pop("signature"))
-                follows = entry["prev"] == prev
+                follows = entry["prev"] == hashes[-1]
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise ValueError(f"line {number}: not a ledger entry") from None
             if not follows:
@@ -75,5 +77,5 @@ def verify(path: Path, signer: Path) -> tuple[list[dict[str, Any]], str]:
                 raise ValueError(f"line {number}: changed, or signed with a key that is not in {signer}. "
                              "After changing keys, give --signer a file of all your public keys")
             records.append(entry["record"])
-            prev = sha256(line)
-    return records, prev
+            hashes.append(sha256(line))
+    return records, hashes[1:]

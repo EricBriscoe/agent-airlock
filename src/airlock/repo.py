@@ -19,10 +19,10 @@ def git(root: Path, *args: str, env: Mapping[str, str] | None = None, failure: s
 
 def setting(root: Path, *query: str) -> str:
     """What `git config` answers, or nothing when it is not set."""
-    try:
-        return git(root, "config", *query).strip()
-    except RuntimeError:
-        return ""
+    done = subprocess.run(["git", "-C", str(root), "config", *query], capture_output=True, text=True)
+    if done.returncode > 1:  # 1 is git's answer for not set
+        raise RuntimeError(done.stderr.strip())
+    return done.stdout.strip()
 
 
 @contextmanager
@@ -67,6 +67,12 @@ def changed(root: Path, base: str, tree: str) -> dict[str, int | None]:
         rows = isolated("diff", "--numstat", "--no-renames", "-z", base, tree).split("\0")[:-1]
     return {path: None if added == "-" else int(added) + int(removed)
             for added, removed, path in (row.split("\t", 2) for row in rows)}
+
+
+def links(root: Path, tree: str) -> list[str]:
+    """The paths in a tree that are symbolic links."""
+    rows = git(root, "ls-tree", "-r", "-z", tree).split("\0")
+    return [row.partition("\t")[2] for row in rows if row.startswith("120000 ")]
 
 
 def diff(root: Path, base: str, tree: str) -> str:

@@ -41,7 +41,7 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
         raise ValueError("the task is empty")
     for name in secrets:
         if not os.environ.get(name):
-            raise ValueError(f"{name} is not set")
+            raise ValueError(f"{name} is not set: export it first")
     base = repo.git(root, "rev-parse", "--verify", "HEAD", failure="the repository has no commits yet").strip()
     config = rules.load(repo.git(root, "show", f"{base}:airlock.toml",
                                  failure="airlock.toml is not in the current commit: commit it first"))
@@ -109,7 +109,7 @@ def _judge(root: Path, task: str, config: rules.Config, record: dict[str, Any], 
     """Put the tree the agent left through each check, noting the results in `record`."""
     base, tree = record["base"], record["tree"]
     begin("rules")
-    violations = rules.violations(config, record["changed"])
+    violations = rules.violations(config, record["changed"], repo.links(root, tree))
     if violations:
         raise Rejected("rules", "; ".join(violations))
 

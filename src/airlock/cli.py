@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from pathlib import Path
 from statistics import median
-from textwrap import indent
+from textwrap import indent, shorten
 from typing import Any
 
 from . import evals, ledger, pipeline, repo
@@ -72,10 +72,10 @@ def _run(args: argparse.Namespace) -> Result:
 def _verify(args: argparse.Namespace) -> Result:
     root = _root()
     signer = Path(f"{_key(root)}.pub" if args.signer is None else args.signer)
-    records, latest = ledger.verify(pipeline.ledger_path(root), signer)
-    if args.latest not in (None, latest):
-        raise ValueError("the newest line is not the expected one")
-    result = {"records": len(records), "latest": latest}
+    records, hashes = ledger.verify(pipeline.ledger_path(root), signer)
+    if args.latest is not None and args.latest not in hashes:
+        raise ValueError("the line with that hash is gone")
+    result = {"records": len(records), "latest": hashes[-1]}
     if args.commit is None:
         return 0, result
     tree = repo.git(root, "rev-parse", "--verify", f"{args.commit}^{{tree}}", failure=f"no such commit: {args.commit}").strip()
@@ -115,7 +115,7 @@ def _parser() -> argparse.ArgumentParser:
     verify = commands.add_parser("verify", help="check that the ledger was not tampered with")
     verify.set_defaults(handler=_verify)
     verify.add_argument("--signer", help="file of SSH public keys the records may be signed with; default is yours")
-    verify.add_argument("--latest", metavar="HASH", help="fail unless this is the newest line's hash")
+    verify.add_argument("--latest", metavar="HASH", help="fail unless the line with this hash, `latest` in an earlier check, is still there")
     verify.add_argument("--commit", help="also fail unless exactly this commit's contents were accepted")
 
     stats = commands.add_parser("stats", help="count where runs stopped and how long each stage took")
@@ -128,7 +128,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _summary(result: dict[str, Any]) -> str:
     def line(text: str) -> str:  # one line, so that the name of a file cannot add its own verdict
-        return " ".join(text[:2000].split())
+        return shorten(text, 20_000, placeholder=" [cut]")
 
     if "error" in result:
         text = f"airlock failed: {result['error']}"

@@ -67,6 +67,6 @@ def run(image: str, command: str, workdir: Path, *, timeout: float, env: Mapping
         logs = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               errors="replace")
         return Run(exit, logs.stdout, seconds)
-    finally:  # Popen, because run() would kill this too on a second Ctrl-C, and the container would go on
+    finally:  # Popen, because subprocess.run() would kill this too on a second Ctrl-C, and the container would go on
         subprocess.Popen(["docker", "rm", "--force", "--volumes", name], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True).wait()
