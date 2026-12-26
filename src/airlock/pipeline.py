@@ -80,7 +80,7 @@ def run(root: Path, task: str, agent: str | None, *, key: Path, network: str = "
                 raise Rejected("agent", f"git cannot store what the agent left: {error}") from None
             record["changed"] = repo.changed(root, base, tree)
             if not record["changed"]:
-                raise Rejected("agent", "the agent changed nothing", done.output)
+                raise Rejected("agent", "the agent left nothing to commit", done.output)
         _judge(root, task, config, record, reviewer, begin)
         title = task.strip().splitlines()[0][:72]
         record["commit"] = repo.commit(root, tree, base, f"{title}\n\nAirlock-Run: {record['id']}")

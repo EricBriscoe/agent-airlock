@@ -48,7 +48,7 @@ class _Screen:
         print(f"  {stage}", end="", flush=True)
 
     def end(self, mark: str) -> None:
-        if self.stage:  # nothing has begun when the result is printed as JSON
+        if self.stage:  # nothing has begun yet
             print(f"\r{mark} {self.stage:<8}{time.monotonic() - self.started:.1f}s")
 
 

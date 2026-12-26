@@ -98,7 +98,7 @@ def test_a_change_that_passes_is_committed_under_its_own_ref(project, key, anywh
 
 @pytest.mark.parametrize("agent, stage, reason", [
     ("exit 3", "agent", "the agent exited with 3"),
-    ("true", "agent", "the agent changed nothing"),
+    ("true", "agent", "the agent left nothing to commit"),
     ("echo true > test.sh", "rules", "test.sh is protected"),
     ("echo 'test = \"true\"' >> airlock.toml", "rules", "airlock.toml is protected"),
     ("mkdir sub; echo '*.sh eol=crlf' > sub/.gitattributes", "rules", "sub/.gitattributes is protected"),
