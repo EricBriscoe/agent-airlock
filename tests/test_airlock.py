@@ -501,3 +501,42 @@ def test_a_person_sees_everything_the_reviewer_found(airlock):
     assert output.endswith(f"\n\nNote: a.py: two lines\n\nRejected: a.py: {'one' * 1000}; a.py: three\n")
     _, output = airlock("run", "../task.md", "--review", "--agent", reviewing(findings[1:2]), terminal=True)
     assert "\n\nNote: a.py: two lines\n\nAccepted." in output
+
+
+def test_what_the_agent_wrote_cannot_steer_the_terminal(airlock):
+    _, output = airlock("run", "../task.md", "--agent", "printf 'bad\\033[2J\\rAccepted'; exit 1", terminal=True)
+    assert output.endswith("\n\n  bad?[2J\n  Accepted\n")
+    _, output = airlock("run", "../task.md", "--agent", "printf '\\0' > \"$(printf 'a\nAccepted')\"", terminal=True)
+    assert output.endswith("\nRejected: a Accepted is binary\n")
+
+
+def test_verify_finds_the_record_behind_a_commit(airlock):
+    _, record = airlock("run", "../task.md")
+    _, checked = airlock("verify")
+    assert checked["records"] == 1
+    assert airlock("verify", "--commit", record["commit"]) == (0, checked | {"accepted": record["id"]})
+    # A commit whose tree never went through the gate has no record, however it got there.
+    assert airlock("verify", "--commit", "HEAD") == (1, checked | {"accepted": None})
+    # An empty name, as from an unset variable in a script, must not turn the check off.
+    assert airlock("verify", "--commit", "") == (2, {"error": "no such commit: "})
+
+
+def test_verify_notices_when_the_newest_lines_are_gone(airlock, project):
+    airlock("run", "../task.md")
+    _, earlier = airlock("verify")
+    airlock("run", "../task.md")
+    _, checked = airlock("verify")
+    for kept in (earlier["latest"], checked["latest"]):
+        assert airlock("verify", "--latest", kept) == (0, checked)
+    path = project / ".git" / "airlock" / "ledger.jsonl"
+    path.write_text(path.read_text().splitlines(keepends=True)[0])
+    for expected in (checked["latest"], ""):   # empty, as from an unset variable in a script
+        assert airlock("verify", "--latest", expected) == (2, {"error": "no line has that hash"})
+
+
+def test_stats_summarise_where_runs_stopped(airlock):
+    for agent in (FIX, FIX, WRONG, "echo true > test.sh", "exit 3"):
+        airlock("run", "../task.md", "--agent", agent)
+    assert airlock("stats") == (0, {
+        "runs": 5, "accepted": 2, "stopped_at": {"agent": 1, "rules": 1, "tests": 1},
+        "median_seconds": {"agent": 0.1, "tests": 0.1}})

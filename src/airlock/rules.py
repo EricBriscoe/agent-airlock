@@ -14,7 +14,7 @@ class Config(BaseModel, extra="forbid", strict=True):
     agent: str                  # command that makes the change
     test: str                   # command that must exit 0
     max_changed_lines: int = 400
-    timeout: PositiveInt = 600  # seconds, for the agent and again for the tests
+    timeout: PositiveInt = 600  # seconds, for each container
     protected: list[str] = []   # paths the agent may not touch, from the root; * matches /
     binary: list[str] = []      # what git takes to be binary is refused unless listed here
 

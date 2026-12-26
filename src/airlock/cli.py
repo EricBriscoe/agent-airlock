@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         result = {"error": "interrupted"}
     except OSError as error:
         result = {"error": f"{error.filename}: {error.strerror}" if error.filename else str(error)}
-    except Exception as error:  # git, docker, ssh-keygen and the model client each fail in their own way
+    except Exception as error:  # git, docker and ssh-keygen each fail in their own way
         result = {"error": str(error)}
     print(_summary(result) if args.terminal else json.dumps(result, indent=1))
     return code
